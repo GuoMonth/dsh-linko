@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { PeerLiveSender } from "../src/peer-live.js";
-import { deliverOverHttps, PEER_MESSAGE_BYTES, readJsonBody } from "../src/peer-transport.js";
+import { deliverOverHttps, PEER_MESSAGE_BYTES, readJsonBody, record } from "../src/peer-transport.js";
 import { createNodeServer, createPeerServer } from "../src/server.js";
 import { NodeStore } from "../src/store.js";
 import type { PeerConfig } from "../src/types.js";
@@ -201,6 +201,46 @@ test("a receipt for another event cannot confirm delivery on either transport", 
   try {
     await expect(live.send(config, delivery)).resolves.toBe(false);
     await expect(deliverOverHttps(config, delivery, AbortSignal.timeout(1000))).rejects.toThrow("does not confirm");
+  } finally {
+    live.close();
+    listener.close();
+  }
+});
+
+test("a listener using the legacy direct delivery routes cannot confirm a group post", async () => {
+  const delivery = {
+    attemptId: "fixture",
+    envelope: { id: "group-fixture", group: { groupId: "test", sequence: 1 }, groupSignature: "fixture" },
+  };
+  let legacyDeliveries = 0;
+  const remote = createHttpsServer(tlsB, (request, response) => {
+    if (request.url === "/v1/peer/events") {
+      legacyDeliveries++;
+      response.end(JSON.stringify({ delivery: "confirmed", eventId: delivery.envelope.id }));
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+  const listener = new WebSocketServer({ noServer: true, clientTracking: false });
+  remote.on("upgrade", (request, connection, head) => {
+    listener.handleUpgrade(request, connection, head, (socket) => {
+      sockets.add(socket);
+      socket.on("message", (raw) => {
+        if (!Buffer.isBuffer(raw) || record(JSON.parse(raw.toString("utf8")))?.type !== "envelope") {
+          socket.terminate();
+          return;
+        }
+        legacyDeliveries++;
+        socket.send(JSON.stringify({ type: "receipt", eventId: delivery.envelope.id, attemptId: delivery.attemptId, duplicate: false }));
+      });
+    });
+  });
+  const config = peer("node-b", await listen(remote), tlsB.pin);
+  const live = new PeerLiveSender();
+  try {
+    await expect(live.send(config, delivery)).resolves.toBe(false);
+    await expect(deliverOverHttps(config, delivery, AbortSignal.timeout(1000))).rejects.toThrow("peer returned 404");
+    expect(legacyDeliveries).toBe(0);
   } finally {
     live.close();
     listener.close();

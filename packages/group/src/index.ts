@@ -253,7 +253,7 @@ function normalizeOperation(value: unknown): MembershipOperation | null {
   return null;
 }
 
-function normalizeCommit(value: unknown): SignedMembershipCommit | null {
+export function parseMembershipCommit(value: unknown): SignedMembershipCommit | null {
   if (!isRecord(value) || !validIdentifier(value.groupId) || !Number.isSafeInteger(value.sequence)) return null;
   const sequence = value.sequence;
   if (typeof sequence !== "number" || sequence < 1) return null;
@@ -276,7 +276,7 @@ function normalizeCommit(value: unknown): SignedMembershipCommit | null {
 
 /** Canonical JSON bytes that a verifier should authenticate. */
 export function canonicalUnsignedCommit(commit: SignedMembershipCommit): string {
-  const normalized = normalizeCommit(commit);
+  const normalized = parseMembershipCommit(commit);
   if (normalized === null) throw new TypeError("malformed membership commit");
   return JSON.stringify({
     groupId: normalized.groupId,
@@ -589,7 +589,7 @@ function quarantineResult(
 
 function coreApply(stateInput: GroupState, input: SignedMembershipCommit, options: GroupReducerOptions): CommitResult {
   const state = copyState(stateInput);
-  const commit = normalizeCommit(input);
+  const commit = parseMembershipCommit(input);
   const suppliedHash = isRecord(input) && typeof input.commitHash === "string" ? input.commitHash : "";
   if (commit === null) return makeResult("rejected", suppliedHash, state, "malformed", []);
   const commitHash = commit.commitHash;
@@ -720,8 +720,8 @@ export function applyCommits(stateInput: GroupState, commits: readonly SignedMem
   let state = copyState(stateInput);
   const results: CommitResult[] = [];
   const ordered = [...commits].sort((left, right) => {
-    const leftNormalized = normalizeCommit(left);
-    const rightNormalized = normalizeCommit(right);
+    const leftNormalized = parseMembershipCommit(left);
+    const rightNormalized = parseMembershipCommit(right);
     if (leftNormalized === null || rightNormalized === null) return ordinal(String(leftNormalized?.commitHash ?? ""), String(rightNormalized?.commitHash ?? ""));
     return compareCommits(leftNormalized, rightNormalized);
   });

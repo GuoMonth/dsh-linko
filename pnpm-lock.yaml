@@ -219,6 +219,9 @@ importers:
 
   packages/node:
     dependencies:
+      '@dsh-linko/group':
+        specifier: workspace:*
+        version: link:../group
       ws:
         specifier: 8.22.0
         version: 8.22.0

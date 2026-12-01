@@ -3,16 +3,32 @@ import { Agent, request, type RequestOptions } from "node:https";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { connect, type PeerCertificate, type TLSSocket } from "node:tls";
-import { normalizeFingerprint, StoreError, type NodeStore } from "./store.js";
+import { hasGroupScope } from "./group-membership.js";
+import { StoreError } from "./store-error.js";
+import type { NodeStore } from "./store.js";
 import type { Envelope, PeerConfig } from "./types.js";
 
 export const PEER_MESSAGE_BYTES = 1024 * 1024;
+export const DIRECT_DELIVERY_PATH = "/v1/peer/events";
+export const GROUP_DELIVERY_PATH = "/v1/peer/group-posts";
 const TLS_TIMEOUT_MS = 2500;
 const HTTPS_TIMEOUT_MS = 4000;
 
 export interface PeerDelivery {
   envelope: Envelope;
   attemptId: string;
+}
+
+export function createPeerDelivery(envelope: Envelope, nodeId: string): PeerDelivery {
+  return { envelope, attemptId: `peer:${nodeId}:${envelope.id}` };
+}
+
+export function encodePeerFrame(delivery: PeerDelivery): string {
+  return JSON.stringify({ type: hasGroupScope(delivery.envelope) ? "group-post" : "envelope", ...delivery });
+}
+
+export function normalizeFingerprint(value: string): string {
+  return value.replaceAll(":", "").replaceAll(" ", "").toLowerCase();
 }
 
 export function record(value: unknown): Record<string, unknown> | null {
@@ -118,7 +134,8 @@ export async function deliverOverHttps(peer: PeerConfig, delivery: PeerDelivery,
   const agent = new PinnedPeerAgent(peer);
   try {
     await new Promise<void>((resolve, reject) => {
-      const outgoing = request(new URL("/v1/peer/events", peer.endpoint), {
+      const path = hasGroupScope(delivery.envelope) ? GROUP_DELIVERY_PATH : DIRECT_DELIVERY_PATH;
+      const outgoing = request(new URL(path, peer.endpoint), {
         agent,
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${peer.bearerSecret}` },

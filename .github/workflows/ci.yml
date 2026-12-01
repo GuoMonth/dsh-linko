@@ -34,6 +34,8 @@ jobs:
       - run: pnpm node:live-smoke
       - run: pnpm node:recovery-smoke
       - run: pnpm node:peer-recovery-smoke
+      - if: matrix.node == '24.22.3'
+        run: pnpm node:group-pair-smoke
       - run: pnpm bridge:contract:smoke
       - run: pnpm web:smoke
       - run: pnpm web:live-smoke

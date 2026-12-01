@@ -2,9 +2,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import { NodeStore, StoreError, outboundPolicyFailure, type NodeStoreOptions, type PendingOutbox } from "./store.js";
 import { decisionActionId } from "./agent-policy.js";
+import { hasGroupScope } from "./group-membership.js";
 import { LiveHub } from "./live.js";
 import { attachPeerLive, PeerLiveSender } from "./peer-live.js";
-import { authenticatePeer, deliverOverHttps, peerReceiptDelayMs, readJsonBody as readBody, record, type PeerDelivery } from "./peer-transport.js";
+import { authenticatePeer, createPeerDelivery, deliverOverHttps, DIRECT_DELIVERY_PATH, GROUP_DELIVERY_PATH, peerReceiptDelayMs, readJsonBody as readBody, record } from "./peer-transport.js";
 
 export { isPeerCertificateValid } from "./peer-transport.js";
 
@@ -71,12 +72,20 @@ function mutationContentType(req: IncomingMessage): void {
 
 async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore, allowedOrigins: readonly string[], peerOnly: boolean, liveHub?: LiveHub): Promise<void> {
   if (peerOnly) {
-    if (req.method !== "POST" || req.url?.split("?", 1)[0] !== "/v1/peer/events") { json(res, 404, { error: { code: "NOT_FOUND", message: "peer route not found" } }); return; }
+    const path = req.url?.split("?", 1)[0];
+    if (req.method !== "POST" || (path !== DIRECT_DELIVERY_PATH && path !== GROUP_DELIVERY_PATH)) {
+      json(res, 404, { error: { code: "NOT_FOUND", message: "peer route not found" } }); return;
+    }
     mutationContentType(req);
     const peer = authenticatePeer(store, req.headers.authorization);
     const body = await readBody(req);
     const input = record(body);
-    const result = store.receivePeer(input?.envelope ?? input?.event ?? body, input?.attemptId, peer.peerId);
+    const grouped = path === GROUP_DELIVERY_PATH;
+    const envelope = record(grouped ? input?.envelope : input?.envelope ?? input?.event ?? body);
+    if (!envelope || grouped !== hasGroupScope(envelope)) {
+      throw new StoreError("INVALID_INPUT", "peer delivery payload does not match the route");
+    }
+    const result = store.receivePeer(envelope, input?.attemptId, peer.peerId);
     const delayMs = peerReceiptDelayMs();
     if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
     json(res, result.duplicate ? 200 : 201, { eventId: result.eventId, delivery: "confirmed", duplicate: result.duplicate });
@@ -103,11 +112,25 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
     json(res, 200, info, origin, allowedOrigins); return;
   }
   if (req.method === "GET" && url.pathname === "/v1/peers") { json(res, 200, { peers: store.peers() }, origin, allowedOrigins); return; }
+  if (req.method === "GET" && url.pathname === "/v1/groups/membership") {
+    json(res, 200, store.groups.inspect(url.searchParams.get("groupId")), origin, allowedOrigins); return;
+  }
   if (req.method === "GET" && url.pathname === "/v1/outbox") { json(res, 200, { items: store.outbox(queryLimit(url)) }, origin, allowedOrigins); return; }
   if (req.method === "GET" && url.pathname === "/v1/sync") { const page = store.sync(url.searchParams.get("cursor") ?? undefined, queryLimit(url)); json(res, 200, { ...page, events: page.events.map((item) => wireEvent(item, store)) }, origin, allowedOrigins); return; }
   if (req.method === "GET" && url.pathname === "/v1/inbox") { json(res, 200, { events: store.inbox(queryLimit(url)).map((item) => wireEvent(item, store)) }, origin, allowedOrigins); return; }
   if (req.method === "GET" && url.pathname.startsWith("/v1/inbox/")) { const eventId = decodeURIComponent(url.pathname.slice("/v1/inbox/".length)); json(res, 200, wireEvent(store.getItem(eventId), store), origin, allowedOrigins); return; }
   if (req.method === "POST") mutationContentType(req);
+  if (req.method === "POST" && url.pathname === "/v1/groups/membership") {
+    const result = store.groups.import(await readBody(req));
+    const status = result.kind === "rejected" || result.kind === "quarantined" ? 409 : result.kind === "pending" ? 202 : 200;
+    json(res, status, result, origin, allowedOrigins); return;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/groups/send") {
+    const input = jsonBody(await readBody(req));
+    if (input.peerId !== undefined) throw new StoreError("GROUP_SCOPE_INVALID", "the group roster selects the recipient");
+    const result = store.sendGroup(input.envelope, input.groupId, input.clientId, input.commandId);
+    json(res, 202, { eventId: result.eventId, delivery: result.delivery, duplicate: result.duplicate, event: wireEvent(result.item, store) }, origin, allowedOrigins); return;
+  }
   if (req.method === "POST" && url.pathname === "/v1/envelopes") {
     const body = await readBody(req); const input = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
     const result = store.insertEnvelope(input.envelope ?? input.event ?? body, input.attemptId, input.commandId, input.clientId);
@@ -124,17 +147,36 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
 }
 function jsonBody(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : (() => { throw new StoreError("INVALID_INPUT", "request body must be a JSON object"); })(); }
 
+function authorizeGroupDelivery(store: NodeStore, pending: PendingOutbox): boolean {
+  try {
+    store.requireGroupOutbound(pending.envelope, pending.item.peerId);
+    return true;
+  } catch (error) {
+    if (!(error instanceof StoreError)) throw error;
+    store.markOutboxResult(pending.item.eventId, false, `${error.code}: ${error.message}`, true);
+    return false;
+  }
+}
+
 async function deliver(pending: PendingOutbox, store: NodeStore, live: PeerLiveSender | undefined, signal: AbortSignal): Promise<void> {
-  const eventId = pending.item.eventId;
-  const budget = outboundPolicyFailure(pending.envelope);
+  const { item: { eventId }, envelope, peer } = pending;
+  const budget = outboundPolicyFailure(envelope);
   if (budget) {
     store.markOutboxResult(eventId, false, `${budget.code}: ${budget.message}`, true);
     return;
   }
+  if (!peer) {
+    store.markOutboxResult(eventId, false, "PEER_NOT_FOUND: peer is not configured", true);
+    return;
+  }
+  const delivery = createPeerDelivery(envelope, store.nodeId);
+  if (!authorizeGroupDelivery(store, pending)) return;
   store.markSending(eventId);
-  const delivery: PeerDelivery = { envelope: pending.envelope, attemptId: `peer:${store.nodeId}:${eventId}` };
   try {
-    if (!await live?.send(pending.peer, delivery)) await deliverOverHttps(pending.peer, delivery, signal);
+    if (!await live?.send(peer, delivery)) {
+      if (signal.aborted || store.isClosed || !authorizeGroupDelivery(store, pending)) return;
+      await deliverOverHttps(peer, delivery, signal);
+    }
   } catch (error) {
     if (!store.isClosed && !signal.aborted) {
       store.markOutboxResult(eventId, false, error instanceof Error ? error.message : "peer delivery failed");

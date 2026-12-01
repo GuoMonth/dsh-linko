@@ -60,7 +60,9 @@ Acceptance evidence comes from `pnpm test`, `pnpm contract:smoke`, `pnpm bridge:
 
 ## Phase 4a — Groups over the event log
 
-The experimental group membership reducer is implemented. The group profile still requires the remaining Phase 2 field validation and group-specific delivery and recovery evidence.
+The paired prototype uses signed membership commits and sends signed human posts between two active devices through the durable outbox. The node keeps each device's read state local. [Group delivery](docs/specs/0004-group-chat-and-e2ee.md#paired-group-delivery-prototype) · [ADR 0013](docs/decisions/0013-paired-group-delivery.md)
+
+The Docker check runs two isolated nodes with separate SQLite databases. It exercises bidirectional delivery, HTTPS fallback, network disconnection, process pause, and receiver crash after commit. It verifies REST cursor catch-up, one inbox item after retries, and stopping a queued delivery after an observed member removal. The Phase 2 field validation remains an exit gate.
 
 - Keep the dependency-free group membership reducer as a domain kernel and define one designated membership signer per group.
 - Enforce the 500 active-principal profile at signed version commits; initial profile permits one active device per principal.

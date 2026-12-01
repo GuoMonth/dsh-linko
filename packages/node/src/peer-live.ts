@@ -1,6 +1,7 @@
 import type { Server } from "node:https";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
-import { authenticatePeer, PEER_MESSAGE_BYTES, peerReceiptDelayMs, PinnedPeerAgent, record, type PeerDelivery } from "./peer-transport.js";
+import { hasGroupScope } from "./group-membership.js";
+import { authenticatePeer, encodePeerFrame, PEER_MESSAGE_BYTES, peerReceiptDelayMs, PinnedPeerAgent, record, type PeerDelivery } from "./peer-transport.js";
 import type { NodeStore } from "./store.js";
 import type { PeerConfig } from "./types.js";
 
@@ -98,7 +99,7 @@ export function attachPeerLive(server: Server, store: NodeStore): () => void {
         if (busy) { socket.terminate(); return; }
         const message = decode(raw, binary);
         const envelope = record(message?.envelope);
-        if (message?.type !== "envelope" || typeof envelope?.id !== "string"
+        if (typeof envelope?.id !== "string" || message?.type !== (hasGroupScope(envelope) ? "group-post" : "envelope")
           || typeof message.attemptId !== "string" || message.attemptId.length === 0 || message.attemptId.length > 4096) {
           socket.terminate();
           return;
@@ -236,7 +237,7 @@ export class PeerLiveSender {
     let session = this.sessions.get(peer.peerId);
     const backoff = this.backoffs.get(peer.peerId);
     if (!session && (this.sessions.size >= MAX_SESSIONS || (backoff && backoff.retryAt > performance.now()))) return false;
-    const frame = JSON.stringify({ type: "envelope", ...delivery });
+    const frame = encodePeerFrame(delivery);
     if (Buffer.byteLength(frame) > PEER_MESSAGE_BYTES) return false;
     try {
       if (!session) {

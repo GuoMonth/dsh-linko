@@ -1,0 +1,272 @@
+import { createHash, createPrivateKey, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  applyCommit,
+  createGroupState,
+  DEFAULT_MAX_COMMIT_BYTES,
+  MAX_ACTIVE_PRINCIPALS,
+  parseMembershipCommit,
+  type CommitVerifier,
+  type GroupState,
+  type SignerIdentity,
+} from "@dsh-linko/group";
+import { MAX_ENVELOPE_BYTES, policyRecord, policyTimestamp } from "./agent-policy.js";
+import { StoreError } from "./store-error.js";
+import type { Envelope } from "./types.js";
+
+const membershipDomain = Buffer.from("linko.group.membership.v1\0");
+const postDomain = "linko.group.post.v1\0";
+const sha256Id = /^sha256:[a-f0-9]{64}$/;
+
+export interface GroupProfile {
+  readonly groupId: string;
+  readonly authority: SignerIdentity;
+  readonly authorityKey: KeyObject;
+  readonly deviceKeys: ReadonlyMap<string, KeyObject>;
+}
+
+interface Membership {
+  state: GroupState;
+  readonly verifyCommit: CommitVerifier;
+  readonly deviceKeys: ReadonlyMap<string, KeyObject>;
+}
+
+interface GroupScope {
+  groupId: string;
+  sequence: number;
+  headHash: string;
+}
+
+type PairedRoster = { local: SignerIdentity; remote: SignerIdentity; scope: GroupScope };
+
+function identifier(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 256;
+}
+
+function privateFile(path: string): string {
+  const metadata = statSync(path);
+  if (!metadata.isFile() || metadata.size > MAX_ENVELOPE_BYTES || (metadata.mode & 0o077) !== 0) {
+    throw new TypeError("group configuration and signing key files must be regular owner-only files of at most 1 MiB");
+  }
+  return readFileSync(path, "utf8");
+}
+
+function publicKey(value: unknown): KeyObject {
+  if (typeof value !== "string" || !value.startsWith("-----BEGIN PUBLIC KEY-----")) throw new TypeError("expected a PEM public key");
+  const key = createPublicKey(value);
+  if (key.asymmetricKeyType !== "ed25519") throw new TypeError("group keys must use Ed25519");
+  return key;
+}
+
+function publicKeyDer(key: KeyObject): Buffer {
+  return key.export({ type: "spki", format: "der" });
+}
+
+export function readGroupProfiles(path: string): GroupProfile[] {
+  const document: unknown = JSON.parse(privateFile(path));
+  const groups = policyRecord(document)?.groups;
+  if (!Array.isArray(groups) || groups.length > 32) throw new TypeError("expected at most 32 group profiles");
+  const entries: unknown[] = groups;
+  return entries.map((entry) => {
+    const value = policyRecord(entry);
+    const authority = policyRecord(value?.authority);
+    if (!identifier(value?.groupId) || !identifier(authority?.principalId) || !identifier(authority?.deviceId)) {
+      throw new TypeError("group profile requires a groupId and authority identity");
+    }
+    const authorityKey = publicKey(authority.publicKey);
+    const devices = policyRecord(value.deviceKeys);
+    if (!devices || Object.keys(devices).length > MAX_ACTIVE_PRINCIPALS) throw new TypeError("invalid group deviceKeys");
+    const deviceKeys = new Map<string, KeyObject>();
+    const keys = new Set([publicKeyDer(authorityKey).toString("base64")]);
+    for (const [deviceId, pem] of Object.entries(devices)) {
+      if (!identifier(deviceId) || deviceId === authority.deviceId) throw new TypeError("invalid group deviceId");
+      const key = publicKey(pem);
+      const der = publicKeyDer(key).toString("base64");
+      if (keys.has(der)) throw new TypeError("each group device and authority requires a distinct key");
+      keys.add(der);
+      deviceKeys.set(deviceId, key);
+    }
+    return {
+      groupId: value.groupId,
+      authority: { principalId: authority.principalId, deviceId: authority.deviceId },
+      authorityKey,
+      deviceKeys,
+    };
+  });
+}
+
+export function readGroupSigningKey(path: string): KeyObject {
+  const key = createPrivateKey(privateFile(path));
+  if (key.asymmetricKeyType !== "ed25519") throw new TypeError("group signing key must use Ed25519");
+  return key;
+}
+
+function verifies(key: KeyObject, bytes: Uint8Array, signature: unknown): boolean {
+  if (typeof signature !== "string" || !/^[A-Za-z0-9_-]{86}$/.test(signature)) return false;
+  const decoded = Buffer.from(signature, "base64url");
+  return decoded.toString("base64url") === signature && verify(null, bytes, key, decoded);
+}
+
+function membershipVerifier(key: KeyObject): CommitVerifier {
+  return ({ commit, unsignedBytes }) => {
+    const bytes = Buffer.concat([membershipDomain, unsignedBytes]);
+    const hash = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+    return hash === commit.commitHash && verifies(key, bytes, commit.signature) ? "verified" : "invalid";
+  };
+}
+
+function scopeOf(envelope: Envelope): GroupScope {
+  const scope = policyRecord(envelope.group);
+  if (!identifier(scope?.groupId) || typeof scope.sequence !== "number" || !Number.isSafeInteger(scope.sequence)
+      || scope.sequence < 1 || typeof scope.headHash !== "string" || !sha256Id.test(scope.headHash)) {
+    throw new StoreError("GROUP_SCOPE_INVALID", "group post must name a signed membership head");
+  }
+  return { groupId: scope.groupId, sequence: scope.sequence, headHash: scope.headHash };
+}
+
+export function hasGroupScope(envelope: Record<string, unknown>): boolean {
+  return Object.hasOwn(envelope, "group") || Object.hasOwn(envelope, "groupSignature");
+}
+
+export function requireHumanPost(envelope: Envelope, principalId: string, groupId: string, now: string): void {
+  const actor = policyRecord(policyRecord(envelope.cover)?.actor);
+  const declaredActor = policyRecord(envelope.actor);
+  const semantic = policyRecord(envelope.semantic);
+  const policy = policyRecord(envelope.policy);
+  if (envelope.kind !== "message.human" || actor?.kind !== "human" || actor.id !== principalId
+      || (envelope.actor !== undefined && (declaredActor?.kind !== "human" || declaredActor.id !== principalId))
+      || semantic?.intent !== "inform" || !Array.isArray(semantic.availableActions) || semantic.availableActions.length !== 0
+      || (policy?.requiresApproval !== undefined && policy.requiresApproval !== false) || policy?.action !== undefined) {
+    throw new StoreError("GROUP_POST_INVALID", "group posts require the active human author, inform intent, and no actions", 403);
+  }
+  if (envelope.audience !== groupId
+      || [policy?.audience, policyRecord(envelope.seal)?.audience].some((audience) => audience !== undefined && audience !== groupId)) {
+    throw new StoreError("GROUP_AUDIENCE_MISMATCH", "group post audience must match its group");
+  }
+  if (policy?.expiresAt !== undefined && policy.expiresAt !== null) {
+    const expiresAt = policyTimestamp(policy.expiresAt);
+    if (expiresAt === null) throw new StoreError("GROUP_EXPIRY_INVALID", "group post expiry must be a valid timestamp");
+    if (expiresAt <= Date.parse(now)) throw new StoreError("GROUP_POST_EXPIRED", "group post expired", 409);
+  }
+}
+
+function view(state: GroupState) {
+  return {
+    groupId: state.groupId,
+    sequence: state.sequence,
+    headHash: state.headHash,
+    members: state.members,
+    pending: state.pending.length,
+    blocked: state.blocked,
+  };
+}
+
+export class GroupMemberships {
+  private readonly groups = new Map<string, Membership>();
+  private readonly signingPublicKey: Buffer | undefined;
+
+  constructor(private readonly db: DatabaseSync, profiles: readonly GroupProfile[], private readonly signingKey?: KeyObject) {
+    this.signingPublicKey = signingKey ? publicKeyDer(createPublicKey(signingKey)) : undefined;
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS group_authorities (group_id TEXT PRIMARY KEY, binding TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS group_commits (
+        ordinal INTEGER PRIMARY KEY, group_id TEXT NOT NULL, commit_json TEXT NOT NULL,
+        UNIQUE (group_id, commit_json)
+      );
+    `);
+    for (const profile of profiles) this.load(profile);
+  }
+
+  get enabled(): boolean { return this.groups.size > 0; }
+
+  private load(profile: GroupProfile): void {
+    if (this.groups.has(profile.groupId)) throw new TypeError("duplicate group profile");
+    const verifyCommit = membershipVerifier(profile.authorityKey);
+    let state = createGroupState(profile);
+    const binding = JSON.stringify([state.authority.principalId, state.authority.deviceId, publicKeyDer(profile.authorityKey).toString("base64")]);
+    this.db.prepare("INSERT OR IGNORE INTO group_authorities (group_id, binding) VALUES (?, ?)").run(profile.groupId, binding);
+    const previous = this.db.prepare("SELECT binding FROM group_authorities WHERE group_id = ?").get(profile.groupId);
+    if (previous?.binding !== binding) throw new TypeError("group authority differs from the persisted binding");
+    for (const row of this.db.prepare("SELECT commit_json FROM group_commits WHERE group_id = ? ORDER BY ordinal").iterate(profile.groupId)) {
+      if (typeof row.commit_json !== "string") throw new TypeError("invalid stored group commit");
+      const value: unknown = JSON.parse(row.commit_json);
+      const commit = parseMembershipCommit(value);
+      if (commit === null) throw new TypeError("invalid stored group commit");
+      const result = applyCommit(state, commit, { verifyCommit });
+      if (result.reason === "invalid-signature") throw new TypeError("invalid stored group commit signature");
+      state = result.state;
+    }
+    this.groups.set(profile.groupId, { state, verifyCommit, deviceKeys: profile.deviceKeys });
+  }
+
+  private require(groupId: unknown): Membership {
+    const group = typeof groupId === "string" ? this.groups.get(groupId) : undefined;
+    if (!group) throw new StoreError("GROUP_NOT_FOUND", "group is not configured", 404);
+    return group;
+  }
+
+  inspect(groupId: unknown): ReturnType<typeof view> {
+    return view(this.require(groupId).state);
+  }
+
+  import(value: unknown): ReturnType<typeof view> & Pick<ReturnType<typeof applyCommit>, "kind" | "reason" | "commitHash" | "advanced"> {
+    if (Buffer.byteLength(JSON.stringify(value) ?? "", "utf8") > DEFAULT_MAX_COMMIT_BYTES) {
+      throw new StoreError("GROUP_COMMIT_TOO_LARGE", "membership commit exceeds 64 KiB", 413);
+    }
+    const commit = parseMembershipCommit(value);
+    if (!commit) throw new StoreError("GROUP_COMMIT_INVALID", "malformed membership commit");
+    const group = this.require(commit.groupId);
+    const result = applyCommit(group.state, commit, { verifyCommit: group.verifyCommit });
+    // Persist any reducer change, including a conflict that stops advancement
+    // when the quarantine budget is already full.
+    if (JSON.stringify(group.state) !== JSON.stringify(result.state)) {
+      this.db.prepare("INSERT OR IGNORE INTO group_commits (group_id, commit_json) VALUES (?, ?)").run(commit.groupId, JSON.stringify(commit));
+      group.state = result.state;
+    }
+    const { kind, reason, commitHash, advanced } = result;
+    return { ...view(result.state), kind, commitHash, advanced, ...(reason === undefined ? {} : { reason }) };
+  }
+
+  pairedRoster(groupId: unknown, localNodeId: string): PairedRoster {
+    const { state, deviceKeys } = this.require(groupId);
+    if (state.blocked) throw new StoreError("GROUP_MEMBERSHIP_BLOCKED", "group membership is blocked by a conflict", 409);
+    if (state.headHash === null) throw new StoreError("GROUP_HEAD_REQUIRED", "group needs a signed membership head", 409);
+    const local = state.members.find((member) => member.deviceId === localNodeId);
+    if (!local) throw new StoreError("GROUP_NOT_MEMBER", "local node is not an active group member", 403);
+    const remote = state.members.find((member) => member.deviceId !== localNodeId);
+    if (state.members.length !== 2 || remote === undefined) {
+      throw new StoreError("GROUP_PAIR_REQUIRED", "group delivery needs exactly two distinct active devices", 409);
+    }
+    if (!deviceKeys.has(local.deviceId) || !deviceKeys.has(remote.deviceId)) {
+      throw new StoreError("GROUP_DEVICE_KEY_REQUIRED", "both group devices need provisioned public keys", 409);
+    }
+    return { local, remote, scope: { groupId: state.groupId, sequence: state.sequence, headHash: state.headHash } };
+  }
+
+  requireCurrent(envelope: Envelope, localNodeId: string, peerId: string, direction: "inbound" | "outbound", now: string): void {
+    const scope = scopeOf(envelope);
+    const roster = this.pairedRoster(scope.groupId, localNodeId);
+    if (roster.scope.sequence !== scope.sequence || roster.scope.headHash !== scope.headHash) {
+      throw new StoreError("GROUP_HEAD_MISMATCH", "group post does not match the current membership head", 409);
+    }
+    if (roster.remote.deviceId !== peerId) throw new StoreError("GROUP_NOT_MEMBER", "paired peer is not the active group device", 403);
+    const author = direction === "inbound" ? roster.remote : roster.local;
+    requireHumanPost(envelope, author.principalId, scope.groupId, now);
+  }
+
+  signPost(digest: string, scope: GroupScope, deviceId: string): string {
+    const key = this.require(scope.groupId).deviceKeys.get(deviceId);
+    if (!key || !this.signingKey || !this.signingPublicKey?.equals(publicKeyDer(key))) {
+      throw new StoreError("GROUP_SIGNING_KEY_REQUIRED", "local device needs its configured group signing key", 403);
+    }
+    return sign(null, Buffer.from(postDomain + digest), this.signingKey).toString("base64url");
+  }
+
+  verifyPost(envelope: Envelope, digest: string, deviceId: string): void {
+    const key = this.require(scopeOf(envelope).groupId).deviceKeys.get(deviceId);
+    if (!key || !verifies(key, Buffer.from(postDomain + digest), envelope.groupSignature)) {
+      throw new StoreError("GROUP_SIGNATURE_INVALID", "group post signature does not match the sending device", 403);
+    }
+  }
+}
