@@ -13,11 +13,12 @@ for (const [name, port] of [["LINKO_PORT", localPort], ["LINKO_PEER_PORT", peerP
 }
 const peers = process.env.LINKO_PEERS_FILE ? readPeerConfig(process.env.LINKO_PEERS_FILE) : [];
 const store = new NodeStore({ peers });
-const localServer = createNodeServer({ store });
+const peerWss = process.env.LINKO_PEER_WSS !== "0";
+const localServer = createNodeServer({ store, peerWss });
 const keyPath = process.env.LINKO_TLS_KEY;
 const certPath = process.env.LINKO_TLS_CERT;
 if ((keyPath && !certPath) || (!keyPath && certPath)) throw new Error("LINKO_TLS_KEY and LINKO_TLS_CERT must be provided together");
-const peerServer = keyPath && certPath ? createPeerServer({ store, tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) } }) : null;
+const peerServer = keyPath && certPath ? createPeerServer({ store, peerWss, tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) } }) : null;
 
 let closed = false;
 function shutdown(): void {
@@ -35,10 +36,10 @@ localServer.listen(localPort, localHost, () => {
   if (peerServer) peerServer.listen(peerPort, peerHost, () => {
     const address = peerServer.address();
     const actualPort = typeof address === "object" && address ? address.port : peerPort;
-    console.log(`Linko peer HTTPS listener on https://${peerHost}:${actualPort}`);
+    console.log(`Linko peer listener on https://${peerHost}:${actualPort}${peerWss ? " with WSS" : ""}`);
   });
   else console.log("Peer HTTPS listener disabled; set LINKO_TLS_KEY and LINKO_TLS_CERT to enable paired transport.");
-  console.log("REST cursor sync is canonical; local WebSocket hints are advisory; peer delivery is authenticated HTTPS with durable retries.");
+  console.log("REST cursor sync and the durable outbox provide recovery.");
 });
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);

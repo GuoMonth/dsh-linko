@@ -1,16 +1,18 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { request as httpsRequest, createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
-import type { PeerCertificate } from "node:tls";
+import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import { NodeStore, StoreError, type NodeStoreOptions, type PendingOutbox } from "./store.js";
 import { LiveHub } from "./live.js";
+import { attachPeerLive, PeerLiveSender } from "./peer-live.js";
+import { authenticatePeer, deliverOverHttps, peerReceiptDelayMs, readJsonBody as readBody, record, type PeerDelivery } from "./peer-transport.js";
 
-const MAX_BODY_BYTES = 1024 * 1024;
+export { isPeerCertificateValid } from "./peer-transport.js";
 
 export interface NodeServerOptions extends NodeStoreOptions {
   store?: NodeStore;
   allowedOrigins?: readonly string[];
   /** Enable the advisory local live channel. REST remains the recovery path. */
   websocket?: boolean;
+  peerWss?: boolean;
 }
 
 function json(res: ServerResponse, status: number, value: unknown, origin?: string, allowedOrigins: readonly string[] = []): void {
@@ -42,20 +44,6 @@ function wireEvent(item: ReturnType<NodeStore["sync"]>["events"][number], store?
     },
   };
 }
-async function readBody(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const input: unknown = chunk;
-    if (!Buffer.isBuffer(input) && typeof input !== "string") throw new StoreError("INVALID_INPUT", "request body must contain bytes or text");
-    const buffer = typeof input === "string" ? Buffer.from(input) : input;
-    size += buffer.length;
-    if (size > MAX_BODY_BYTES) throw new StoreError("PAYLOAD_TOO_LARGE", `request exceeds ${MAX_BODY_BYTES} bytes`, 413);
-    chunks.push(buffer);
-  }
-  if (size === 0) throw new StoreError("INVALID_INPUT", "request body is required");
-  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw new StoreError("INVALID_JSON", "request body must be valid JSON"); }
-}
 function queryLimit(url: URL): number {
   const raw = url.searchParams.get("limit"); if (!raw) return 100; const value = Number(raw);
   if (!Number.isInteger(value) || value < 1) throw new StoreError("INVALID_INPUT", "limit must be a positive integer"); return value;
@@ -74,16 +62,12 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
   if (peerOnly) {
     if (req.method !== "POST" || req.url?.split("?", 1)[0] !== "/v1/peer/events") { json(res, 404, { error: { code: "NOT_FOUND", message: "peer route not found" } }); return; }
     mutationContentType(req);
-    const authorization = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
-    if (!authorization.startsWith("Bearer ")) throw new StoreError("UNAUTHORIZED_PEER", "peer authentication failed", 401);
-    const peer = store.peerForSecret(authorization.slice("Bearer ".length));
-    const body = await readBody(req); const input = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
-    const result = store.receivePeer(input.envelope ?? input.event ?? body, input.attemptId, peer.peerId);
-    // The recovery fixture sets this process-local delay to stop immediately
-    // after durable receipt and exercise the sender's crash boundary. It is
-    // unset for normal nodes and has no protocol or production behavior.
-    const testAckDelay = Number(process.env.LINKO_TEST_PEER_ACK_DELAY_MS ?? 0);
-    if (Number.isInteger(testAckDelay) && testAckDelay > 0) await new Promise((resolve) => setTimeout(resolve, testAckDelay));
+    const peer = authenticatePeer(store, req.headers.authorization);
+    const body = await readBody(req);
+    const input = record(body);
+    const result = store.receivePeer(input?.envelope ?? input?.event ?? body, input?.attemptId, peer.peerId);
+    const delayMs = peerReceiptDelayMs();
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
     json(res, result.duplicate ? 200 : 201, { eventId: result.eventId, delivery: "confirmed", duplicate: result.duplicate, event: wireEvent(result.item, store) });
     return;
   }
@@ -129,58 +113,45 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
 }
 function jsonBody(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : (() => { throw new StoreError("INVALID_INPUT", "request body must be a JSON object"); })(); }
 
-function normalizeFingerprint(value: string): string { return value.replaceAll(":", "").replaceAll(" ", "").toLowerCase(); }
-/**
- * Fingerprint pinning identifies the configured peer; it does not replace the
- * certificate validity window. Keep this check explicit because the local
- * profile intentionally disables the system CA check for self-signed leaves.
- */
-export function isPeerCertificateValid(cert: Pick<PeerCertificate, "valid_from" | "valid_to">, now = Date.now()): boolean {
-  const validFrom = Date.parse(cert.valid_from ?? "");
-  const validTo = Date.parse(cert.valid_to ?? "");
-  return Number.isFinite(validFrom) && Number.isFinite(validTo) && validFrom <= now && now <= validTo;
+async function deliver(pending: PendingOutbox, store: NodeStore, live: PeerLiveSender | undefined, signal: AbortSignal): Promise<void> {
+  const eventId = pending.item.eventId;
+  store.markSending(eventId);
+  const delivery: PeerDelivery = { envelope: pending.envelope, attemptId: `peer:${store.nodeId}:${eventId}` };
+  try {
+    if (!await live?.send(pending.peer, delivery)) await deliverOverHttps(pending.peer, delivery, signal);
+  } catch (error) {
+    if (!store.isClosed && !signal.aborted) {
+      store.markOutboxResult(eventId, false, error instanceof Error ? error.message : "peer delivery failed");
+    }
+    return;
+  }
+  if (!store.isClosed && !signal.aborted) store.markOutboxResult(eventId, true);
 }
-async function deliver(pending: PendingOutbox, store: NodeStore): Promise<void> {
-  const item = store.markSending(pending.item.eventId); const peer = pending.peer; const endpoint = new URL(peer.endpoint);
-  endpoint.pathname = `${endpoint.pathname.replace(/\/$/, "")}/v1/peer/events`;
-  await new Promise<void>((resolve, reject) => {
-    const req = httpsRequest({ hostname: endpoint.hostname, port: endpoint.port || 443, path: `${endpoint.pathname}${endpoint.search}`, method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${peer.bearerSecret}` },
-      // Pairing pins the exact certificate. Node's normal CA check cannot
-      // validate the self-signed certificates used by the local profile, so
-      // the request body is held until the pin check below succeeds.
-      rejectUnauthorized: false, timeout: 4000 }, (res) => {
-      let size = 0;
-      res.on("data", (chunk: Buffer) => { size += chunk.length; });
-      res.on("end", () => { if (size > MAX_BODY_BYTES) { reject(new Error("peer response too large")); return; } if ((res.statusCode ?? 500) < 200 || (res.statusCode ?? 500) >= 300) { reject(new Error(`peer returned ${res.statusCode ?? 500}`)); return; } resolve(); });
-    });
-    req.on("socket", (socket) => socket.once("secureConnect", () => {
-      const cert = (socket as import("node:tls").TLSSocket).getPeerCertificate();
-      if (!isPeerCertificateValid(cert)) {
-        req.destroy(new Error("peer certificate is expired or not yet valid"));
-        return;
-      }
-      if (normalizeFingerprint(String(cert.fingerprint256 ?? "")) !== normalizeFingerprint(peer.certSha256)) {
-        req.destroy(new Error("peer certificate fingerprint mismatch"));
-        return;
-      }
-      req.end(JSON.stringify({ envelope: pending.envelope, attemptId: `peer:${store.nodeId}:${pending.item.eventId}` }));
-    }));
-    req.on("timeout", () => req.destroy(new Error("peer request timed out"))); req.on("error", reject);
-  }).then(() => {
-    if (!store.isClosed) store.markOutboxResult(item.eventId, true);
-  }).catch((error: unknown) => {
-    // A process can close its listener while one HTTPS request is in flight.
-    // Do not turn that normal shutdown race into an uncaught exception; a
-    // still-open store records the retry for the next process.
-    if (!store.isClosed) store.markOutboxResult(item.eventId, false, error instanceof Error ? error.message : "peer delivery failed");
-  });
-}
-function startDeliveryWorker(server: Server, store: NodeStore): void {
+
+function startDeliveryWorker(store: NodeStore, liveEnabled: boolean): () => void {
+  const live = liveEnabled ? new PeerLiveSender() : undefined;
+  const shutdown = new AbortController();
   let running = false;
-  const tick = async () => { if (running) return; let pending: PendingOutbox | null; try { pending = store.nextOutbox(); } catch { return; } if (!pending) return; running = true; try { await deliver(pending, store); } finally { running = false; void tick(); } };
-  const timer = setInterval(() => void tick(), 100);
+  const tick = async () => {
+    if (running || shutdown.signal.aborted || store.isClosed) return;
+    running = true;
+    try {
+      while (!shutdown.signal.aborted && !store.isClosed) {
+        const pending = store.nextOutbox();
+        if (!pending) return;
+        await deliver(pending, store, live, shutdown.signal);
+      }
+    } catch (error) {
+      if (!shutdown.signal.aborted) console.error("Peer outbox could not advance", error instanceof Error ? error.message : error);
+    } finally { running = false; }
+  };
+  const timer = setInterval(() => { void tick(); }, 100);
   void tick();
-  server.on("close", () => clearInterval(timer));
+  return () => {
+    clearInterval(timer);
+    shutdown.abort();
+    live?.close();
+  };
 }
 
 export function createNodeServer(options: NodeServerOptions = {}): Server {
@@ -190,21 +161,28 @@ export function createNodeServer(options: NodeServerOptions = {}): Server {
   const server = createServer((req, res) => { route(req, res, store, allowedOrigins, false, liveHub).catch((error: unknown) => errorResponse(res, error, typeof req.headers.origin === "string" ? req.headers.origin : undefined, allowedOrigins)); });
   liveHub?.attach(server);
   const unsubscribe = liveHub ? store.onCommit(() => liveHub.notify()) : () => {};
+  const stopDelivery = startDeliveryWorker(store, options.peerWss !== false);
   const close = server.close.bind(server);
   server.close = (callback) => {
+    stopDelivery();
     unsubscribe();
     liveHub?.close();
     return close(callback);
   };
-  startDeliveryWorker(server, store);
   server.on("close", () => { if (!options.store) store.close(); });
   return server;
 }
 
-/** A separate HTTPS listener exposing only authenticated peer ingress. */
+/** A separate TLS listener for authenticated peer HTTPS and WSS ingress. */
 export function createPeerServer(options: NodeServerOptions & { tls: { key: string | Buffer; cert: string | Buffer } }): HttpsServer {
   const store = options.store ?? new NodeStore({ dbPath: options.dbPath, nodeId: options.nodeId, peers: options.peers });
   const server = createHttpsServer({ key: options.tls.key, cert: options.tls.cert }, (req, res) => { route(req, res, store, [], true).catch((error: unknown) => errorResponse(res, error)); });
+  const closeLive = options.peerWss === false ? undefined : attachPeerLive(server, store);
+  const close = server.close.bind(server);
+  server.close = (callback) => {
+    closeLive?.();
+    return close(callback);
+  };
   server.on("close", () => { if (!options.store) store.close(); });
   return server;
 }

@@ -11,14 +11,14 @@ DSH / CLI / human inbox
           │ authenticated local API
           ▼
 one TypeScript node + one local SQLite database
-          │ HTTPS REST recovery + approved WSS live session (not yet implemented)
+          │ Paired WSS delivery + authenticated HTTPS retries
           ▼
 another authenticated node
 ```
 
 Three responsibilities are enough: **contracts and pure state transitions**, **transactional storage**, and **I/O adapters**. They are modules in one process, not microservices. The core decides from explicit inputs; it does not open sockets, read clocks, call models, or send notifications. The host validates input, runs a local transaction, then performs queued effects.
 
-Committed domain records are the source of durable facts. SQLite and the transactional outbox retain durable state and pending delivery; REST cursor synchronization is the canonical recovery interface. The approved WSS live session will carry online envelopes and receipts under the same semantics, but is not yet implemented. No transport defines truth. A peer cursor belongs to its issuing node and authorized scope; it is not a global conversation sequence.
+Committed domain records are the source of durable facts. SQLite and the transactional outbox retain durable state and pending deliveries. WSS carries online envelopes and delivery receipts after commit. A local client recovers using the REST cursor scoped to its node and log epoch.
 
 See [data and state transitions](specs/0005-state-and-storage.md) for keys, ownership, transaction boundaries, and failure behavior.
 
@@ -40,7 +40,7 @@ Identity has separate principal, device, and Agent/delegation fields. Agent-comp
 
 ## Networking: one baseline
 
-Use authenticated HTTPS over TCP for peer recovery and the approved WSS live session for online envelopes and receipts. Both use the same authorization, validation, deduplication, and storage semantics; REST cursor sync remains canonical when WSS is unavailable. The current node implements HTTPS delivery and REST recovery, not WSS. Local browser UI talks only to its local node; it does not manage LAN certificates or peer discovery. The loopback MVP applies an explicit Origin allowlist and is not a trusted network service; peer authorization is mandatory before binding beyond loopback.
+Paired WSS delivery and HTTPS retries use the same authorization, validation, deduplication, and storage semantics. The local browser talks to its loopback node and catches up via REST. The node applies Host and Origin checks on loopback and bearer authentication on the separate peer listener.
 
 Pair an endpoint and verify its key out of band. mDNS/DNS-SD is an optional discovery hint only; advertisements contain minimal endpoint/version information, not capability histories, trust, membership, or message bodies. No normal operation depends on public bootstrap infrastructure. Multi-subnet discovery is a later deployment option.
 

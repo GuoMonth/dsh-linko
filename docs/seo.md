@@ -18,7 +18,7 @@ Open-source, local-first envelope messaging for DeepSeek Harness: a TypeScript n
 - subjective, evidence-backed capability claims
 - message envelope protocol
 - REST cursor synchronization
-- WSS live sessions (implementation pending)
+- Paired WSS live delivery and authenticated HTTPS retries
 - SQLite/outbox recovery
 - experimental group profile planned for up to 500 members
 - TypeScript 7 and pnpm 12

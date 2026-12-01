@@ -30,7 +30,7 @@
 
 ## 阶段 2——配对的双节点传输
 
-状态：认证 HTTPS 双节点与进程恢复基线已实现；WSS 在线实时会话已由 [ADR 0010](docs/decisions/0010-wss-live-session-and-recovery.zh.md) 批准，但尚未实现，对抗性网络矩阵仍待补充。
+状态：已实现配对 WSS 和 HTTPS 恢复，双节点自动化验收轨迹已加入 CI。代表性的实体局域网和 Wi-Fi 验证仍待补充。详见 [ADR 0010](docs/decisions/0010-wss-live-session-and-recovery.zh.md)。
 
 - 增加显式配对和认证 Peer 会话。
 - 增加承载信封与回执的认证 WSS 在线实时会话，沿用 REST 投递的校验、持久提交与去重规则。
@@ -40,7 +40,11 @@
 
 WSS 退出证据：经过认证的双向交换、有界队列与背压、重连退避，以及崩溃/重连轨迹通过 REST 和 outbox 恢复收敛，不产生重复收件箱记录或重复动作副作用。已有 HTTPS 恢复 fixture 不能关闭这道闸门。
 
-当前证据：真实自签名 HTTPS 推送已到达第二个节点，产生一条收件箱记录并确认出站队列。`pnpm node:recovery-smoke` 现已提交强制丢失/重启轨迹：发送节点被结束后 outbox 会重试，接收节点重启后能从原游标继续拉取，两个节点最终收敛到一条事件。该 fixture 已加入 CI。
+当前证据如下。
+
+- `pnpm test` 运行配对 TLS 用例，覆盖双向实时投递、拒绝错误证书和 Bearer、在途上限、超大消息、心跳丢失、连接退避、仅支持 HTTPS 的对端、TLS 卡住，以及回执丢失后恢复且不重复入箱或重复记录动作决策。
+- `pnpm node:recovery-smoke` 验证 HTTPS 强制重启。`pnpm node:peer-recovery-smoke` 用两个真实进程运行 WSS 配置档，覆盖接收前和持久提交后崩溃、游标追赶，以及无发现服务时更换配置端点。
+- 更广的网络矩阵仍需要代表性的防火墙、Wi-Fi 隔离和真实设备休眠恢复证据。
 
 ## 阶段 3——信封 UI 与 Agent 策略
 

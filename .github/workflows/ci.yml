@@ -33,6 +33,7 @@ jobs:
       - run: pnpm node:outbox-smoke
       - run: pnpm node:live-smoke
       - run: pnpm node:recovery-smoke
+      - run: pnpm node:peer-recovery-smoke
       - run: pnpm bridge:contract:smoke
       - run: pnpm web:smoke
       - run: pnpm web:live-smoke

@@ -19,6 +19,7 @@
     "node:live-smoke": "pnpm node:build && node packages/node/live-smoke.mjs",
     "node:outbox-smoke": "pnpm node:build && node packages/node/outbox-smoke.mjs",
     "node:recovery-smoke": "pnpm node:build && node packages/node/restart-recovery-smoke.mjs",
+    "node:peer-recovery-smoke": "pnpm node:build && node packages/node/restart-recovery-smoke.mjs --wss",
     "bridge:build": "tsc -p packages/bridge/tsconfig.json",
     "bridge:contract:smoke": "pnpm node:build && pnpm bridge:build && node packages/bridge/contract-smoke.mjs",
     "contract:smoke": "pnpm web:build && pnpm node:build && node packages/node/contract-smoke.mjs",

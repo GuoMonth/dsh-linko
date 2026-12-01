@@ -2,7 +2,7 @@
 
 English | [中文](review.zh.md)
 
-Status: accepted review outcome for the design phase; the 2026 transport direction is recorded in [ADR 0010](decisions/0010-wss-live-session-and-recovery.md).
+Status: accepted review outcome for the design phase and early MVP. Current transport implementation and evidence are tracked in [Phase 2 of the roadmap](../ROADMAP.md).
 
 This review was prompted by a simple rule: the smallest state model that survives crashes, retries, partitions, and human/Agent ambiguity is more valuable than a long list of future transports. A first review was performed against commit `80f2029`, then the findings were reconciled into the current specifications. Claude Code was used as a separate read-only reviewer; its report is recorded as review evidence, not as an implementation authority.
 

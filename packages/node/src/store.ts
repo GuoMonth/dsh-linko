@@ -99,12 +99,12 @@ function decodeCursor(token: string | undefined, epoch: string, maxCursor: numbe
     throw new StoreError("INVALID_CURSOR", "cursor is not valid", 400);
   }
 }
-function normalizeFingerprint(value: string): string { return value.replaceAll(":", "").replaceAll(" ", "").toLowerCase(); }
+export function normalizeFingerprint(value: string): string { return value.replaceAll(":", "").replaceAll(" ", "").toLowerCase(); }
 function validatePeerConfig(config: PeerConfig): PeerConfig {
   let endpoint: URL;
   try { endpoint = new URL(config.endpoint); } catch { throw new StoreError("CONFIG_INVALID", `peer ${config.peerId} endpoint is invalid`); }
     if (endpoint.protocol !== "https:") throw new StoreError("CONFIG_INVALID", `peer ${config.peerId} endpoint must use https`);
-    if ((endpoint.pathname !== "" && endpoint.pathname !== "/") || endpoint.search !== "" || endpoint.hash !== "") throw new StoreError("CONFIG_INVALID", `peer ${config.peerId} endpoint must be the HTTPS origin, without a path or query`);
+    if (endpoint.pathname !== "/" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new StoreError("CONFIG_INVALID", `peer ${config.peerId} endpoint must be the HTTPS origin, without credentials, path, query, or fragment`);
     if (!/^[a-f0-9]{64}$/.test(normalizeFingerprint(config.certSha256))) throw new StoreError("CONFIG_INVALID", `peer ${config.peerId} certSha256 must be a SHA-256 fingerprint`);
     if (config.bearerSecret.length < 16) throw new StoreError("CONFIG_INVALID", `peer ${config.peerId} bearerSecret is too short`);
   return config;
@@ -216,7 +216,7 @@ export class NodeStore {
   }
   health(): { status: "ok"; nodeId: string; storage: "sqlite"; logEpoch: string } { this.db.prepare("SELECT 1").get(); return { status: "ok", nodeId: this.nodeId, storage: "sqlite", logEpoch: this.logEpoch }; }
   nodeInfo(): Record<string, unknown> {
-    return { nodeId: this.nodeId, protocolVersion: "v1", schemaVersion: 2, logEpoch: this.logEpoch, storage: "sqlite", capabilities: { envelopes: true, receipts: true, cursorSync: true, peers: true, send: true, outbox: true, websocketHints: false }, notes: ["REST is the canonical sync path; peer delivery uses authenticated HTTPS and durable outbox retries."] };
+    return { nodeId: this.nodeId, protocolVersion: "v1", schemaVersion: 2, logEpoch: this.logEpoch, storage: "sqlite", capabilities: { envelopes: true, receipts: true, cursorSync: true, peers: true, send: true, outbox: true, websocketHints: false }, notes: ["REST is the canonical sync path. The durable outbox tracks paired delivery and authenticated HTTPS retries."] };
   }
   peers(): Array<{ peerId: string; label: string }> { return [...this.peerMap.values()].map(({ peerId, label }) => ({ peerId, label })); }
   peer(peerId: string): PeerConfig { const peer = this.peerMap.get(stringValue(peerId, "peerId")); if (!peer) throw new StoreError("PEER_NOT_FOUND", "peer is not configured", 404); return peer; }

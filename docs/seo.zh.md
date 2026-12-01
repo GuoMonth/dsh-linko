@@ -18,7 +18,7 @@ Linko 在增加文档网站前，先通过仓库元数据和清晰的公开术�
 - subjective, evidence-backed capability claims（主观、带证据的能力认知）
 - message envelope protocol
 - REST cursor synchronization
-- WSS live sessions（实现待完成）
+- 配对 WSS 实时投递与认证 HTTPS 重试
 - SQLite/outbox recovery
 - planned experimental group profile for up to 500 members
 - TypeScript 7 and pnpm 12

@@ -6,7 +6,7 @@
 
 ## 基线
 
-一个本地节点拥有一个 SQLite 数据库。DSH、人类收件箱和 CLI 适配器使用带明确 Origin 白名单的本地 API。节点恢复使用 TCP 上的 HTTPS；已批准的 WSS 会话用于在线信封与回执，但尚未实现。REST 游标同步与 SQLite/outbox 仍是规范恢复路径。长轮询使用同一有界同步 API。本地 UI 不负责发现和连接所有远端 Peer。loopback MVP 不提供 Peer 认证，绑定到 loopback 之外前必须完成认证。
+一个本地节点拥有一个 SQLite 数据库。DSH、人类收件箱和 CLI 适配器使用检查 Host 和 Origin 的回环 API。配对节点使用 WSS 实时投递，并经认证 HTTPS 恢复出站任务。本地客户端通过有界 REST 游标 API 恢复收件箱投影，长轮询也使用此 API。
 
 可单播的 IP 路径和允许的端口是前提，不要求 Linko 专用路由器/交换机特性。手动配对只能解决发现失败，不能绕过防火墙、VLAN ACL 或 Wi-Fi 客户端隔离。WebTransport 与 QUIC 推迟为实验，直到出现可测瓶颈并有界回退测试。
 
@@ -32,26 +32,29 @@ POST /v1/receipts
 
 MVP 的线形状是：`events[]` 每一项直接包含信封字段，并带 `eventId`、`cursor` 和同级的 `facts` 对象。facts 是投影，不是不可变信封的一部分。`POST /v1/receipts` 接受 `{ eventId, deviceId?, state, actionId? }`，其中 `state` 可以是 `presented`、`read`、`acknowledged`、`approved` 或 `rejected`。本里程碑中批准和拒绝都是终态回执，不会启动执行。真实节点响应必须在跨包 contract fixture 中经过 Web parser。
 
-双节点投递配置档增加三个小接口：
+双节点投递配置档增加以下接口。
 
 ```text
 GET  /v1/peers
 POST /v1/send                 { peerId, envelope, clientId, commandId }
 GET  /v1/outbox
 POST /v1/peer/events          （仅 HTTPS Peer 监听器）
+GET  /v1/peer/live            （仅 Peer 监听器上的 WSS 升级）
 ```
 
 `/v1/send` 在同一事务中提交本地信封和出站队列。重试必须复用 `clientId` 与 `commandId`；接收方以至少一次方式保存同一事件身份，并在适当时返回 duplicate。发送方有有限的重试预算，耗尽后显示 `abandoned`，不会无限重试；显式使用新的 command 可以让同一事件重新排队。Peer 监听器不提供本地管理路由，要求配置的 Bearer 密钥；发送方检查配置的证书指纹。本地管理监听器保持在回环地址。Peer 目录只暴露标签，不暴露密钥。
 
 token 过期或日志纪元变化触发明确、有界的快照加增量恢复。协议不兼容返回版本错误；快照不能修复协议不兼容。缺依赖进入有界待处理状态。见[数据与状态](0005-state-and-storage.zh.md)。
 
-第一版握手使用封闭词汇：协议/schema 版本、Peer 身份证明、日志纪元、端点提示、帧/批次/对象大小上限，以及可选群组/加密配置档 ID。WSS 在线会话必须保持这些授权和大小边界。必需版本或加密套件不支持时明确失败。WSS 丢失或不可用时回退到 REST 游标恢复；必需加密不能回退明文。
-
 ## WSS 在线实时会话
 
-已批准的 WSS 通道在完成 Peer 认证后承载在线信封与回执。它不拥有持久事实，也不推进恢复游标：SQLite、outbox 与 REST 游标同步仍是规范路径。确认丢失、实时/恢复事件重复和重连都复用同一事件身份与去重规则。当前节点尚未实现此会话；不能把本规格描述为已上线行为。
+Peer HTTPS origin 同时在 `/v1/peer/live` 提供 WSS。发送方先核验配置的 SHA-256 指纹和证书有效期，再在升级请求中发送 Bearer 凭据。接收方按已配置 Peer 校验 Bearer，并要求 `linko.peer.v1` 子协议。每个发送方向独立认证目标节点。入站连接接收该 Peer 的信封，并返回对应的投递回执。
 
-必须有 ping/pong 或等价存活检测、空闲超时、帧和队列上限、有界并发请求、优雅关闭、带抖动的指数重连退避。为控制流量预留容量，避免正文拉取饿死恢复流程。
+发送方使用 UTF-8 JSON 消息 `{ type: "envelope", envelope, attemptId }`，沿用 HTTPS 投递的内容派生事件 ID 和尝试 ID。共用的接收事务提交后，接收方返回 `{ type: "receipt", eventId, attemptId, duplicate }`。两个 ID 都匹配时，发送方才确认 outbox 投递。已读标记和动作决策留在本机。实时回执不能推进 REST 检查点。
+
+每节点最多接收 16 条入站会话并建立 16 条出站会话，每个已配置 Peer 每个方向最多一条。每条会话最多有一个等待回执的信封，消息或排队载荷上限 1 MiB，每秒最多接收 64 条消息或 ping/pong 帧。心跳每 3 秒发送一次 ping，下一次检查仍未收到 pong 就关闭会话。无投递活动达到 30 秒后回收空闲会话。
+
+实时投递的回执期限为 4 秒。连接或回执失败时，同一次 outbox 尝试可经固定证书的 HTTPS 重发一次同一事件。实时连接失败后按 Peer 退避，退避上限从 500 毫秒逐次翻倍到 30 秒，实际等待取上限的一半到全部之间的随机值。持久出站任务使用原有重试预算。接收端客户端从最后持久化的本地游标继续调用 `GET /v1/sync`。Peer 监听器只开放投递，本地游标和管理路由留在回环地址。
 
 ## 投递与可用性
 

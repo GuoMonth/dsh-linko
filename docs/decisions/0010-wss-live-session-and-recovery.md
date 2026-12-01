@@ -2,7 +2,7 @@
 
 English | [中文](0010-wss-live-session-and-recovery.zh.md)
 
-Status: accepted transport direction for 2026; WSS implementation and acceptance evidence remain pending.
+Status: accepted. The paired two-node implementation and automated acceptance traces are recorded in Phase 2.
 
 ## Decision
 
@@ -24,9 +24,9 @@ A live session supports prompt bidirectional exchange while keeping crash recove
 
 ## Implementation boundary
 
-The current node implements paired HTTPS delivery, certificate pinning, bearer authentication, a SQLite outbox, and REST recovery. It does not yet implement the WSS live session. This decision selects the next transport direction; it is not release evidence for WSS, discovery, signatures, E2EE, group delivery, or capacity.
+Paired nodes now reuse authenticated WSS connections for envelopes and durable delivery receipts. Each direction pins its destination before sending the bearer credential. HTTPS retries share the same receive transaction and event identity. The paired profile keeps read markers and action decisions local. See [the transport specification](../specs/0003-lan-sync-and-transport.md#wss-live-session) for the wire messages and budgets.
 
-The node does expose a separate loopback-only `ws://.../v1/live` channel for the local browser UI. It carries bounded invalidation hints only; it has no peer authority, message body, queue, or recovery cursor, and the UI always returns to REST sync. This local wakeup is an implemented presentation aid, not the paired-peer WSS session selected by this record.
+The separate loopback `ws://.../v1/live` channel sends bounded invalidation hints to the browser. The UI refreshes through REST sync.
 
 The local browser, CLI, and DSH companion bridge continue to use the local API. A peer-session decision does not require those clients to own peer sockets or discovery.
 
