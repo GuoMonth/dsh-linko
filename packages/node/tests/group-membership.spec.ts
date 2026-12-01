@@ -12,6 +12,7 @@ import type { PeerConfig } from "../src/types.js";
 const authority = generateKeyPairSync("ed25519");
 const a = generateKeyPairSync("ed25519");
 const b = generateKeyPairSync("ed25519");
+const c = generateKeyPairSync("ed25519");
 const stranger = generateKeyPairSync("ed25519");
 const groupId = "group:test";
 const signer = { principalId: "signer", deviceId: "signer-device" };
@@ -19,7 +20,7 @@ const profile: GroupProfile = {
   groupId,
   authority: signer,
   authorityKey: authority.publicKey,
-  deviceKeys: new Map([["device-a", a.publicKey], ["device-b", b.publicKey], ["stranger", stranger.publicKey]]),
+  deviceKeys: new Map([["device-a", a.publicKey], ["device-b", b.publicKey], ["device-c", c.publicKey], ["stranger", stranger.publicKey]]),
 };
 const commits = [
   { kind: "add", principalId: "person:a", deviceId: "device-a" },
@@ -92,7 +93,7 @@ test("verifies the signed roster and device signature before accepting a new pos
   for (const node of [sender, receiver]) node.groups.import(removal);
   expect(receiver.receivePeer(envelope, "prior", sender.nodeId)).toMatchObject({ eventId: sent.eventId, duplicate: true });
   expect(() => receiver.receivePeer(waiting.item.envelope, "late", sender.nodeId)).toThrowError(expect.objectContaining({ code: "GROUP_PAIR_REQUIRED" }));
-  expect(() => sender.requireGroupOutbound(waiting.item.envelope, receiver.nodeId)).toThrowError(expect.objectContaining({ code: "GROUP_NOT_MEMBER" }));
+  expect(() => sender.requireOutboundDelivery(waiting.item.envelope, receiver.nodeId)).toThrowError(expect.objectContaining({ code: "GROUP_NOT_MEMBER" }));
   expect(sender.sendGroup(message(), groupId, "test", "one")).toMatchObject({ eventId: sent.eventId, duplicate: true });
   expect(receiver.inbox()).toHaveLength(1);
 });
@@ -128,15 +129,65 @@ test("rejects narrower audiences and expired requests before they create an even
   expect(node.outbox()).toEqual([]);
 });
 
-test("bounds pending group jobs and keeps command retries idempotent at the limit", () => {
-  const node = start("device-a", { peers: [pairing("device-b")], groupSigningKey: a.privateKey });
-  node.groups.import(commit(1, null, commits));
-  for (let position = 0; position < 128; position++) {
+test("commits one post and rejects partial fan-out when a pairing or budget is missing", () => {
+  const roster = commit(1, null, [...commits, { kind: "add", principalId: "person:c", deviceId: "device-c" }]);
+  const peerB = pairing("device-b");
+  const peerC = pairing("device-c");
+  const missingPeer = start("device-a", { peers: [peerB], groupSigningKey: a.privateKey });
+  missingPeer.groups.import(roster);
+  expect(() => missingPeer.sendGroup(message(), groupId, "test", "missing")).toThrowError(expect.objectContaining({ code: "PEER_NOT_FOUND" }));
+  expect(missingPeer.inbox()).toEqual([]);
+  expect(missingPeer.outbox()).toEqual([]);
+
+  const node = start("device-a", { peers: [peerB, peerC], groupSigningKey: a.privateKey });
+  node.groups.import(roster);
+  expect(() => node.sendGroup(message({ policy: { fanoutLimit: 1 } }), groupId, "test", "fanout")).toThrowError(expect.objectContaining({ code: "POLICY_FANOUT_LIMIT" }));
+  const first = node.send(message(), peerB.peerId, "test", "direct");
+  for (let position = 0; position < 63; position++) {
     node.sendGroup(message(), groupId, "test", "post-" + position);
   }
+  const inboxBefore = node.inbox().map(({ eventId }) => eventId);
   expect(() => node.sendGroup(message(), groupId, "test", "overflow")).toThrowError(expect.objectContaining({ code: "GROUP_QUEUE_FULL" }));
-  const previous = node.sendGroup(message(), groupId, "test", "post-127");
+  expect(node.inbox().map(({ eventId }) => eventId)).toEqual(inboxBefore);
+  const previous = node.sendGroup(message(), groupId, "test", "post-62");
   expect(previous.duplicate).toBe(true);
-  node.markOutboxResult(previous.eventId, true);
-  expect(node.sendGroup(message(), groupId, "test", "overflow").duplicate).toBe(false);
+  const direct = { eventId: first.eventId, peerId: peerB.peerId };
+  node.markSending(direct);
+  node.markOutboxResult(direct, true);
+  const accepted = node.sendGroup(message(), groupId, "test", "overflow");
+  expect(accepted.duplicate).toBe(false);
+  expect(node.outboxForEvent(accepted.eventId).map(({ peerId }) => peerId)).toEqual(["device-b", "device-c"]);
+});
+
+test("migrates legacy delivery rows and retries only interrupted jobs", () => {
+  const directory = mkdtempSync(join(tmpdir(), "linko-outbox-upgrade-"));
+  directories.add(directory);
+  const peer = pairing("device-b");
+  const options = { dbPath: join(directory, "node.sqlite"), peers: [peer], groupSigningKey: a.privateKey };
+  const node = start("device-a", options);
+  node.groups.import(commit(1, null, commits));
+  const direct = node.send(message(), peer.peerId, "test", "legacy-direct");
+  const group = node.sendGroup(message(), groupId, "test", "legacy-group");
+  const directJob = { eventId: direct.eventId, peerId: peer.peerId };
+  node.markSending(directJob);
+  node.markOutboxResult(directJob, true);
+  node.markSending({ eventId: group.eventId, peerId: peer.peerId });
+  const checkpoint = node.sync().nextCursor;
+  node.db.exec(`
+    ALTER TABLE outbox RENAME TO outbox_current;
+    CREATE TABLE outbox (
+      event_id TEXT PRIMARY KEY REFERENCES events(event_id), peer_id TEXT NOT NULL, status TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, last_error TEXT, created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO outbox SELECT * FROM outbox_current ORDER BY rowid;
+    DROP TABLE outbox_current;
+  `);
+  node.close();
+
+  const restarted = start("device-a", options);
+  expect(restarted.outboxForEvent(direct.eventId)).toEqual([{ ...directJob, status: "confirmed", attempts: 1, nextAttemptAt: null }]);
+  expect(restarted.outboxForEvent(group.eventId)).toMatchObject([{ peerId: peer.peerId, status: "retry_wait", attempts: 1 }]);
+  expect(restarted.sync(checkpoint).events.map(({ eventId }) => eventId)).toEqual([group.eventId]);
+  expect(restarted.sendGroup(message(), groupId, "test", "legacy-group")).toMatchObject({ eventId: group.eventId, duplicate: true });
 });

@@ -35,7 +35,8 @@ const paired = [
   'docs/decisions/0010-wss-live-session-and-recovery.md',
   'docs/decisions/0011-paired-certificate-lifecycle.md',
   'docs/decisions/0012-local-agent-approval-policy.md',
-  'docs/decisions/0013-paired-group-delivery.md'
+  'docs/decisions/0013-paired-group-delivery.md',
+  'docs/decisions/0014-per-recipient-outbox.md'
 ];
 
 const missing = [];

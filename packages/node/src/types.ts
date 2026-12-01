@@ -46,9 +46,12 @@ export interface PeerConfig {
   bearerSecret: string;
 }
 
-export interface OutboxItem {
+export interface OutboxKey {
   eventId: string;
   peerId: string;
+}
+
+export interface OutboxItem extends OutboxKey {
   status: "queued" | "sending" | "confirmed" | "retry_wait" | "rejected" | "abandoned";
   attempts: number;
   nextAttemptAt: string | null;

@@ -2,7 +2,7 @@
 
 [English](0013-paired-group-delivery.md) | 中文
 
-接受用于双设备原型。
+接受用于双设备原型。后续决策将 outbox 扩展到多个收件方。 [ADR 0014](0014-per-recipient-outbox.zh.md)
 
 ## 决策
 

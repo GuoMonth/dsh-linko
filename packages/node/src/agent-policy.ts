@@ -118,9 +118,9 @@ function checkBudget(fanout: number, bytes: number, fanoutLimit: unknown, byteLi
   return null;
 }
 
-export function checkOutboundBudget(envelope: Envelope, bytes: number): PolicyFailure | null {
+export function checkOutboundBudget(envelope: Envelope, bytes: number, recipientCount: number, defaultFanoutLimit: number): PolicyFailure | null {
   const policy = policyRecord(envelope.policy);
-  return checkBudget(1, bytes, policy?.fanoutLimit ?? 1, policy?.byteLimit ?? MAX_ENVELOPE_BYTES);
+  return checkBudget(recipientCount, bytes, policy?.fanoutLimit ?? defaultFanoutLimit, policy?.byteLimit ?? MAX_ENVELOPE_BYTES);
 }
 
 export function checkApprovalPolicy(

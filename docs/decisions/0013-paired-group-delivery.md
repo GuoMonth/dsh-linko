@@ -2,7 +2,7 @@
 
 English | [中文](0013-paired-group-delivery.zh.md)
 
-Accepted for the two-device prototype.
+Accepted for the two-device prototype. The subsequent decision extends the outbox to multiple recipients. [ADR 0014](0014-per-recipient-outbox.md)
 
 ## Decision
 

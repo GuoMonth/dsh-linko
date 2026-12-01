@@ -75,7 +75,9 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 
 在本机 Linux Docker 守护进程和 OpenSSL 可用时，运行 `pnpm node:group-pair-smoke`。测试创建内部网桥、各节点独立的临时 SQLite 目录和临时密钥，通过 `docker exec` 使用回环 API，并在退出时清理容器和网络。测试覆盖 HTTPS 回退、Peer 断网、收件进程暂停、持久提交后崩溃丢回执，以及成员移除。
 
-手工配置时，先配对两台节点，再将 `LINKO_GROUPS_FILE` 指向权限为 `0600` 的 JSON 文件，其中包含 `groups` 数组。每项包含 `groupId`、由 `principalId`、`deviceId` 和 PEM `publicKey` 构成的 `authority`，以及从节点 ID 映射到 PEM 公钥的 `deviceKeys`。将 `LINKO_GROUP_SIGNING_KEY` 指向各节点自己的 Ed25519 私钥文件，权限同为 `0600`。在两端分别导入同一条签名成员提交，再通过回环群发接口发送。签名字节和 API 结构见规格。 [群聊规格](../../docs/specs/0004-group-chat-and-e2ee.zh.md#配对群聊投递原型)
+运行 `pnpm node:group-fanout-smoke` 测试一发两收。测试暂停一个收件方，等待在线端确认，再重启发件节点，检查仅未确认的任务重试。使用 `GET /v1/outbox?eventId=…` 查看各收件方状态。旧 outbox 记录在启动时自动迁移并保留投递结果。
+
+手工配置时，先让参与节点显式配对，每一对使用独立的 Bearer 密钥。将 `LINKO_GROUPS_FILE` 指向权限为 `0600` 的 JSON 文件，其中包含 `groups` 数组。每项包含 `groupId`、由 `principalId`、`deviceId` 和 PEM `publicKey` 构成的 `authority`，以及从节点 ID 映射到 PEM 公钥的 `deviceKeys`。将 `LINKO_GROUP_SIGNING_KEY` 指向各节点自己的 Ed25519 私钥文件，权限同为 `0600`。在两端分别导入同一条签名成员提交，再通过回环群发接口发送。签名字节和 API 结构见规格。 [群聊规格](../../docs/specs/0004-group-chat-and-e2ee.zh.md#配对群聊投递原型)
 
 ## 本地能力授权
 

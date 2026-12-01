@@ -3,11 +3,11 @@ import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { actionBinding, reduceActionDecision, type ActionAttempt } from "./action-policy.js";
-import { checkOutboundBudget, decisionActionId, MAX_ENVELOPE_BYTES, policyRecord, readGrantDocument, requestedActions, type ActionGrant, type LocalActionPolicy, type PolicyFailure } from "./agent-policy.js";
+import { checkOutboundBudget, decisionActionId, MAX_ENVELOPE_BYTES, policyRecord, readGrantDocument, requestedActions, type ActionGrant, type LocalActionPolicy } from "./agent-policy.js";
 import { GroupMemberships, hasGroupScope, requireHumanPost, type GroupProfile } from "./group-membership.js";
 import { createPeerDelivery, encodePeerFrame, normalizeFingerprint, PEER_MESSAGE_BYTES } from "./peer-transport.js";
 import { StoreError } from "./store-error.js";
-import type { ActionState, Envelope, EventState, OutboxItem, PeerConfig, SyncItem } from "./types.js";
+import type { ActionState, Envelope, EventState, OutboxItem, OutboxKey, PeerConfig, SyncItem } from "./types.js";
 
 export { StoreError } from "./store-error.js";
 
@@ -15,6 +15,19 @@ const MAX_BATCH = 100;
 const MAX_STRING = 4096;
 const MAX_OUTBOX_ATTEMPTS = 8;
 const MAX_PENDING_GROUP_OUTBOX = 128;
+const DEFAULT_GROUP_FANOUT = 2;
+const OUTBOX_STATUS_PRIORITY = ["sending", "retry_wait", "queued", "rejected", "abandoned", "confirmed"] as const satisfies readonly OutboxItem["status"][];
+const OUTBOX_COLUMNS = `(
+  event_id TEXT NOT NULL REFERENCES events(event_id),
+  peer_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (event_id, peer_id)
+)`;
 
 type SqlRow = Record<string, unknown>;
 function asRow(value: unknown): SqlRow | undefined { return value && typeof value === "object" ? value as SqlRow : undefined; }
@@ -148,13 +161,22 @@ export function readActionGrants(path: string): ActionGrant[] {
   }
 }
 
-export function outboundPolicyFailure(envelope: Envelope): PolicyFailure | null {
-  return checkOutboundBudget(envelope, Buffer.byteLength(canonicalize(envelope), "utf8"));
+function requireOutboundBudget(envelope: Envelope, recipientCount = 1): void {
+  const defaultFanout = hasGroupScope(envelope) ? DEFAULT_GROUP_FANOUT : 1;
+  const bytes = Buffer.byteLength(canonicalize(envelope), "utf8");
+  const failure = checkOutboundBudget(envelope, bytes, recipientCount, defaultFanout);
+  if (failure) throw new StoreError(failure.code, failure.message, failure.code === "POLICY_BYTE_LIMIT" ? 413 : 400);
 }
 
-function requireOutboundBudget(envelope: Envelope): void {
-  const failure = outboundPolicyFailure(envelope);
-  if (failure) throw new StoreError(failure.code, failure.message, failure.code === "POLICY_BYTE_LIMIT" ? 413 : 400);
+function outboxItem(row: SqlRow): OutboxItem {
+  return {
+    eventId: String(row.event_id),
+    peerId: String(row.peer_id),
+    status: String(row.status) as OutboxItem["status"],
+    attempts: Number(row.attempts),
+    nextAttemptAt: row.next_attempt_at === null ? null : String(row.next_attempt_at),
+    ...(row.last_error ? { lastError: String(row.last_error) } : {}),
+  };
 }
 
 export function readPeerConfig(path: string): PeerConfig[] {
@@ -206,7 +228,7 @@ export class NodeStore {
       CREATE TABLE IF NOT EXISTS commands (client_id TEXT NOT NULL, command_id TEXT NOT NULL, event_id TEXT NOT NULL REFERENCES events(event_id), payload_hash TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (client_id, command_id));
       CREATE TABLE IF NOT EXISTS actions (event_id TEXT NOT NULL REFERENCES events(event_id), action_id TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL, event_digest TEXT, audience TEXT, authority TEXT, policy_version TEXT, device_id TEXT, PRIMARY KEY (event_id, action_id));
       CREATE TABLE IF NOT EXISTS changes (change_cursor INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL REFERENCES events(event_id), kind TEXT NOT NULL, created_at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS outbox (event_id TEXT PRIMARY KEY REFERENCES events(event_id), peer_id TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS outbox ${OUTBOX_COLUMNS};
       CREATE TABLE IF NOT EXISTS event_origins (event_id TEXT PRIMARY KEY REFERENCES events(event_id), peer_id TEXT);
     `);
     // Keep databases created by the previous MVP readable. Nullable columns
@@ -226,12 +248,40 @@ export class NodeStore {
       hasPeer: (peerId) => this.peerMap.has(peerId),
     };
     this.groups = new GroupMemberships(this.db, options.groupProfiles ?? [], options.groupSigningKey);
-    // A process can die after marking an item sending. Requeue those durable jobs on restart.
-    const stale = this.db.prepare("SELECT event_id FROM outbox WHERE status = 'sending'").all() as unknown as SqlRow[];
-    for (const row of stale) {
-      const eventId = String(row.event_id);
-      this.db.prepare("UPDATE outbox SET status = 'retry_wait', next_attempt_at = ?, updated_at = ? WHERE event_id = ?").run(now(), now(), eventId);
-      this.addChange(eventId, "outbox_recovered");
+    this.initializeOutbox();
+  }
+
+  private initializeOutbox(): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const columns = this.db.prepare("PRAGMA table_info(outbox)").all();
+      if (columns.some((column) => column.name === "peer_id" && column.pk === 0)) {
+        this.db.exec(`
+          CREATE TABLE outbox_upgrade ${OUTBOX_COLUMNS};
+          INSERT INTO outbox_upgrade
+            SELECT event_id, peer_id, status, attempts, next_attempt_at, last_error, created_at, updated_at FROM outbox ORDER BY rowid;
+          DROP TABLE outbox;
+          ALTER TABLE outbox_upgrade RENAME TO outbox;
+        `);
+      }
+      this.db.exec(`
+        CREATE INDEX IF NOT EXISTS outbox_pending_created ON outbox(created_at)
+          WHERE status IN ('queued', 'retry_wait');
+        CREATE INDEX IF NOT EXISTS outbox_sending_peer ON outbox(peer_id) WHERE status = 'sending';
+      `);
+      // A process can exit after handing bytes to the transport. Retry only the interrupted jobs.
+      const timestamp = now();
+      const recovered = this.db.prepare(`
+        UPDATE outbox SET status = 'retry_wait', next_attempt_at = ?, updated_at = ?
+        WHERE status = 'sending' RETURNING event_id
+      `).all(timestamp, timestamp);
+      for (const eventId of new Set(recovered.map((row) => String(row.event_id)))) {
+        this.addChange(eventId, "outbox_recovered");
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
     }
   }
   get nodeId(): string { return String(asRow(this.db.prepare("SELECT value FROM meta WHERE key = 'node_id'").get())?.value); }
@@ -252,7 +302,7 @@ export class NodeStore {
   }
   health(): { status: "ok"; nodeId: string; storage: "sqlite"; logEpoch: string } { this.db.prepare("SELECT 1").get(); return { status: "ok", nodeId: this.nodeId, storage: "sqlite", logEpoch: this.logEpoch }; }
   nodeInfo(): Record<string, unknown> {
-    return { nodeId: this.nodeId, protocolVersion: "v1", schemaVersion: 2, logEpoch: this.logEpoch, storage: "sqlite", capabilities: { envelopes: true, receipts: true, cursorSync: true, peers: true, send: true, outbox: true, pairedGroups: this.groups.enabled, websocketHints: false }, notes: ["REST is the canonical sync path. The durable outbox tracks paired delivery and authenticated HTTPS retries."] };
+    return { nodeId: this.nodeId, protocolVersion: "v1", schemaVersion: 3, logEpoch: this.logEpoch, storage: "sqlite", capabilities: { envelopes: true, receipts: true, cursorSync: true, peers: true, send: true, outbox: true, pairedGroups: this.groups.enabled, websocketHints: false }, notes: ["REST is the canonical sync path. The durable outbox tracks paired delivery and authenticated HTTPS retries."] };
   }
   peers(): Array<{ peerId: string; label: string }> { return [...this.peerMap.values()].map(({ peerId, label }) => ({ peerId, label })); }
   peer(peerId: string): PeerConfig { const peer = this.peerMap.get(stringValue(peerId, "peerId")); if (!peer) throw new StoreError("PEER_NOT_FOUND", "peer is not configured", 404); return peer; }
@@ -347,10 +397,14 @@ export class NodeStore {
     return this.insert(value, attemptId, commandId, clientId);
   }
 
-  private enqueue(eventId: string, peerId: string): void {
+  private enqueue(eventId: string, peerIds: readonly string[]): void {
     const timestamp = now();
-    const inserted = this.db.prepare("INSERT OR IGNORE INTO outbox(event_id, peer_id, status, attempts, next_attempt_at, created_at, updated_at) VALUES (?, ?, 'queued', 0, ?, ?, ?)").run(eventId, peerId, timestamp, timestamp, timestamp);
-    if (Number(inserted.changes) > 0) this.addChange(eventId, "outbox_queued");
+    const insert = this.db.prepare("INSERT OR IGNORE INTO outbox(event_id, peer_id, status, attempts, next_attempt_at, created_at, updated_at) VALUES (?, ?, 'queued', 0, ?, ?, ?)");
+    let inserted = 0;
+    for (const peerId of peerIds) {
+      inserted += Number(insert.run(eventId, peerId, timestamp, timestamp, timestamp).changes);
+    }
+    if (inserted > 0) this.addChange(eventId, "outbox_queued");
   }
 
   send(value: unknown, peerIdValue: unknown, clientIdValue: unknown, commandIdValue: unknown): SendResult {
@@ -370,7 +424,7 @@ export class NodeStore {
         if (existingOutbox?.status === "rejected") requireOutboundBudget(this.getItem(existingEventId).envelope);
         if (!existingOutbox) {
           requireOutboundBudget(this.getItem(existingEventId).envelope);
-          this.enqueue(existingEventId, peerId);
+          this.enqueue(existingEventId, [peerId]);
         }
         const existingItem = this.getItem(existingEventId); const out = asRow(this.db.prepare("SELECT status FROM outbox WHERE event_id = ?").get(existingEventId));
         this.commit(); return { eventId: String(existingCommand.event_id), item: existingItem, delivery: out && String(out.status) === "confirmed" ? "confirmed" : "queued", duplicate: true };
@@ -380,9 +434,9 @@ export class NodeStore {
       const timestamp = now();
       const existingOutbox = asRow(this.db.prepare("SELECT peer_id, status FROM outbox WHERE event_id = ?").get(result.eventId));
       if (existingOutbox && String(existingOutbox.peer_id) !== peerId) throw new StoreError("OUTBOX_CONFLICT", "event is already queued for another peer", 409);
-      this.enqueue(result.eventId, peerId);
+      this.enqueue(result.eventId, [peerId]);
       if (existingOutbox && ["abandoned", "rejected"].includes(String(existingOutbox.status))) {
-        this.db.prepare("UPDATE outbox SET status = 'queued', attempts = 0, next_attempt_at = ?, last_error = NULL, updated_at = ? WHERE event_id = ?").run(timestamp, timestamp, result.eventId);
+        this.db.prepare("UPDATE outbox SET status = 'queued', attempts = 0, next_attempt_at = ?, last_error = NULL, updated_at = ? WHERE event_id = ? AND peer_id = ?").run(timestamp, timestamp, result.eventId, peerId);
         this.addChange(result.eventId, "outbox_requeued");
       }
       const outbox = asRow(this.db.prepare("SELECT status FROM outbox WHERE event_id = ?").get(result.eventId));
@@ -410,25 +464,29 @@ export class NodeStore {
         this.commit();
         return { eventId, item, delivery, duplicate: true };
       }
-      const roster = this.groups.pairedRoster(groupId, this.nodeId);
-      const peerId = this.peer(roster.remote.deviceId).peerId;
+      const roster = this.groups.deliveryRoster(groupId, this.nodeId);
+      const peerIds = roster.recipients.map((member) => this.peer(member.deviceId).peerId);
       const { id: _id, ...payload } = asEnvelope(value, true);
       const unsigned = asEnvelope({ audience: groupId, ...payload, group: roster.scope });
       requireHumanPost(unsigned, roster.local.principalId, groupId, this.clock());
       const groupSignature = this.groups.signPost(unsigned.id, roster.scope, this.nodeId);
       const { id: _unsignedId, ...post } = unsigned;
       const envelope = asEnvelope({ ...post, groupSignature });
-      requireOutboundBudget(envelope);
+      requireOutboundBudget(envelope, peerIds.length);
       const frame = encodePeerFrame(createPeerDelivery(envelope, this.nodeId));
       if (Buffer.byteLength(frame, "utf8") > PEER_MESSAGE_BYTES) {
         throw new StoreError("PAYLOAD_TOO_LARGE", "group post exceeds the peer frame limit", 413);
       }
-      const pending = this.db.prepare("SELECT COUNT(*) AS count FROM outbox WHERE status IN ('queued', 'retry_wait', 'sending')").get();
-      if (Number(pending?.count) >= MAX_PENDING_GROUP_OUTBOX && this.outboxStatus(envelope.id) === null) {
-        throw new StoreError("GROUP_QUEUE_FULL", "node has reached the pending delivery budget for group sends", 429);
+      const existing = new Set(this.db.prepare("SELECT peer_id FROM outbox WHERE event_id = ?").all(envelope.id).map((row) => row.peer_id));
+      const additions = peerIds.filter((peerId) => !existing.has(peerId));
+      if (additions.length > 0) {
+        const pending = this.db.prepare("SELECT COUNT(*) AS count FROM outbox WHERE status IN ('queued', 'retry_wait', 'sending')").get();
+        if (Number(pending?.count) + additions.length > MAX_PENDING_GROUP_OUTBOX) {
+          throw new StoreError("GROUP_QUEUE_FULL", "group recipients exceed the node's pending delivery budget", 429);
+        }
       }
       const result = this.insertEnvelopeTx(envelope, undefined, commandId, clientId, undefined, false, hash);
-      this.enqueue(result.eventId, peerId);
+      this.enqueue(result.eventId, additions);
       const delivery = this.outboxStatus(result.eventId) === "confirmed" ? "confirmed" : "queued";
       this.commit();
       return { eventId: result.eventId, item: this.getItem(result.eventId), delivery, duplicate: result.duplicate };
@@ -439,10 +497,13 @@ export class NodeStore {
     }
   }
 
-  requireGroupOutbound(envelope: Envelope, peerId: string): void {
-    if (!hasGroupScope(envelope)) return;
-    this.groups.verifyPost(envelope, unsignedGroupDigest(envelope), this.nodeId);
-    this.groups.requireCurrent(envelope, this.nodeId, peerId, "outbound", this.clock());
+  requireOutboundDelivery(envelope: Envelope, peerId: string): void {
+    let recipientCount = 1;
+    if (hasGroupScope(envelope)) {
+      this.groups.verifyPost(envelope, unsignedGroupDigest(envelope), this.nodeId);
+      recipientCount = this.groups.requireCurrent(envelope, this.nodeId, peerId, "outbound", this.clock());
+    }
+    requireOutboundBudget(envelope, recipientCount);
   }
 
   receivePeer(value: unknown, attemptId: unknown, peerId: string): InsertResult {
@@ -511,25 +572,66 @@ export class NodeStore {
     const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), MAX_BATCH); const rows = this.db.prepare("SELECT e.event_id FROM events e JOIN inbox i ON i.event_id = e.event_id ORDER BY e.cursor DESC LIMIT ?").all(boundedLimit) as unknown as SqlRow[]; return rows.map((row) => this.getItem(String(row.event_id)));
   }
   outboxStatus(eventId: string): OutboxItem["status"] | null {
-    const row = asRow(this.db.prepare("SELECT status FROM outbox WHERE event_id = ?").get(eventId));
-    return row ? String(row.status) as OutboxItem["status"] : null;
+    const rows = this.db.prepare("SELECT status FROM outbox WHERE event_id = ?").all(eventId);
+    const statuses = new Set(rows.map((row) => row.status));
+    return OUTBOX_STATUS_PRIORITY.find((status) => statuses.has(status)) ?? null;
   }
+
   outbox(limit = MAX_BATCH): OutboxItem[] {
-    const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), MAX_BATCH); const rows = this.db.prepare("SELECT event_id, peer_id, status, attempts, next_attempt_at, last_error FROM outbox ORDER BY created_at LIMIT ?").all(boundedLimit) as unknown as SqlRow[];
-    return rows.map((row) => ({ eventId: String(row.event_id), peerId: String(row.peer_id), status: String(row.status) as OutboxItem["status"], attempts: Number(row.attempts), nextAttemptAt: row.next_attempt_at === null ? null : String(row.next_attempt_at), ...(row.last_error ? { lastError: String(row.last_error) } : {}) }));
+    const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), MAX_BATCH);
+    return this.db.prepare(`
+      SELECT event_id, peer_id, status, attempts, next_attempt_at, last_error
+      FROM outbox ORDER BY created_at, rowid LIMIT ?
+    `).all(boundedLimit).map(outboxItem);
   }
+
+  outboxForEvent(eventId: string): OutboxItem[] {
+    return this.db.prepare(`
+      SELECT event_id, peer_id, status, attempts, next_attempt_at, last_error
+      FROM outbox WHERE event_id = ? ORDER BY peer_id
+    `).all(stringValue(eventId, "eventId")).map(outboxItem);
+  }
+
   nextOutbox(): PendingOutbox | null {
-    const row = asRow(this.db.prepare("SELECT event_id, peer_id, status, attempts, next_attempt_at, last_error FROM outbox WHERE status IN ('queued', 'retry_wait') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at LIMIT 1").get(now()));
-    if (!row) return null; const peer = this.peerMap.get(String(row.peer_id)) ?? null; const item: OutboxItem = { eventId: String(row.event_id), peerId: String(row.peer_id), status: String(row.status) as OutboxItem["status"], attempts: Number(row.attempts), nextAttemptAt: row.next_attempt_at === null ? null : String(row.next_attempt_at), ...(row.last_error ? { lastError: String(row.last_error) } : {}) }; return { item, envelope: this.getItem(item.eventId).envelope, peer };
+    const row = this.db.prepare(`
+      SELECT job.event_id, job.peer_id, job.status, job.attempts, job.next_attempt_at, job.last_error
+      FROM outbox job WHERE job.status IN ('queued', 'retry_wait') AND (job.next_attempt_at IS NULL OR job.next_attempt_at <= ?)
+      AND NOT EXISTS (
+        SELECT 1 FROM outbox active WHERE active.peer_id = job.peer_id AND active.status = 'sending'
+      )
+      ORDER BY job.created_at, job.rowid LIMIT 1
+    `).get(now());
+    if (!row) return null;
+    const item = outboxItem(row);
+    return { item, envelope: this.getItem(item.eventId).envelope, peer: this.peerMap.get(item.peerId) ?? null };
   }
-  markSending(eventId: string): OutboxItem {
-    this.db.exec("BEGIN IMMEDIATE"); try { const row = asRow(this.db.prepare("SELECT attempts, peer_id FROM outbox WHERE event_id = ?").get(eventId)); if (!row) throw new StoreError("OUTBOX_NOT_FOUND", "outbox item was not found", 404); const attempts = Number(row.attempts) + 1; const timestamp = now(); this.db.prepare("UPDATE outbox SET status = 'sending', attempts = ?, updated_at = ?, last_error = NULL WHERE event_id = ?").run(attempts, timestamp, eventId); this.addChange(eventId, "outbox_sending"); this.commit(); return { eventId, peerId: String(row.peer_id), status: "sending", attempts, nextAttemptAt: null }; } catch (error) { try { this.db.exec("ROLLBACK"); } catch { /* keep original */ } if (error instanceof StoreError) throw error; throw new StoreError("STORAGE_ERROR", "storage operation failed", 500); }
-  }
-  markOutboxResult(eventId: string, ok: boolean, errorMessage?: string, rejected = false): OutboxItem {
+
+  markSending({ eventId, peerId }: OutboxKey): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const row = asRow(this.db.prepare("SELECT peer_id, attempts FROM outbox WHERE event_id = ?").get(eventId));
-      if (!row) throw new StoreError("OUTBOX_NOT_FOUND", "outbox item was not found", 404);
+      const update = this.db.prepare(`
+        UPDATE outbox SET status = 'sending', attempts = attempts + 1, next_attempt_at = NULL,
+          updated_at = ?, last_error = NULL
+        WHERE event_id = ? AND peer_id = ? AND status IN ('queued', 'retry_wait')
+      `).run(now(), eventId, peerId);
+      if (Number(update.changes) !== 1) throw new StoreError("OUTBOX_NOT_PENDING", "outbox job is not pending", 409);
+      this.addChange(eventId, "outbox_sending");
+      this.commit();
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* keep original */ }
+      if (error instanceof StoreError) throw error;
+      throw new StoreError("STORAGE_ERROR", "storage operation failed", 500);
+    }
+  }
+
+  markOutboxResult({ eventId, peerId }: OutboxKey, ok: boolean, errorMessage?: string, rejected = false): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db.prepare("SELECT status, attempts FROM outbox WHERE event_id = ? AND peer_id = ?").get(eventId, peerId);
+      if (!row) throw new StoreError("OUTBOX_NOT_FOUND", "outbox job was not found", 404);
+      if (row.status !== "sending" && !(rejected && (row.status === "queued" || row.status === "retry_wait"))) {
+        throw new StoreError("OUTBOX_NOT_ACTIVE", "outbox job cannot record this result", 409);
+      }
       const attempts = Number(row.attempts);
       const timestamp = now();
       const status = ok ? "confirmed" : rejected ? "rejected" : attempts >= MAX_OUTBOX_ATTEMPTS ? "abandoned" : "retry_wait";
@@ -539,11 +641,10 @@ export class NodeStore {
       const lastError = ok ? null : (errorMessage ?? (status === "abandoned"
         ? "peer delivery failed; retry budget exhausted"
         : "peer delivery failed")).slice(0, 256);
-      this.db.prepare("UPDATE outbox SET status = ?, next_attempt_at = ?, updated_at = ?, last_error = ? WHERE event_id = ?")
-        .run(status, nextAttemptAt, timestamp, lastError, eventId);
+      this.db.prepare("UPDATE outbox SET status = ?, next_attempt_at = ?, updated_at = ?, last_error = ? WHERE event_id = ? AND peer_id = ?")
+        .run(status, nextAttemptAt, timestamp, lastError, eventId, peerId);
       this.addChange(eventId, status === "retry_wait" ? "outbox_retry" : `outbox_${status}`);
       this.commit();
-      return { eventId, peerId: String(row.peer_id), status, attempts, nextAttemptAt, ...(lastError ? { lastError } : {}) };
     } catch (error) {
       try { this.db.exec("ROLLBACK"); } catch { /* keep original */ }
       if (error instanceof StoreError) throw error;
