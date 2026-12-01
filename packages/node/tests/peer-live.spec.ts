@@ -2,14 +2,14 @@ import { execFileSync } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer as createHttpsServer } from "node:https";
+import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { PeerLiveSender } from "../src/peer-live.js";
-import { deliverOverHttps, PEER_MESSAGE_BYTES } from "../src/peer-transport.js";
+import { deliverOverHttps, PEER_MESSAGE_BYTES, readJsonBody } from "../src/peer-transport.js";
 import { createNodeServer, createPeerServer } from "../src/server.js";
 import { NodeStore } from "../src/store.js";
 import type { PeerConfig } from "../src/types.js";
@@ -128,7 +128,8 @@ test("a lost WSS receipt falls back to HTTPS without another inbox item or actio
   const receiver = store("node-b", [peer("node-a", 1, tlsA.pin)]);
   const ingress = createPeerServer({ store: receiver, tls: tlsB });
   const counts = observePeer(ingress);
-  const sender = store("node-a", [peer("node-b", await listen(ingress), tlsB.pin)]);
+  const port = await listen(ingress);
+  const sender = store("node-a", [peer("node-b", port, tlsB.pin)]);
   let dropped = false;
   let checkpoint: string | undefined;
   ingress.on("upgrade", (_request, socket) => {
@@ -152,6 +153,16 @@ test("a lost WSS receipt falls back to HTTPS without another inbox item or actio
   expect(receiver.getItem(eventId).state.actions.approve?.status).toBe("approved");
   expect(checkpoint).toBeTypeOf("string");
   expect(receiver.sync(checkpoint).events).toEqual([]);
+  const publicReceipt = await new Promise<unknown>((resolve, reject) => {
+    const request = httpsRequest(`https://127.0.0.1:${port}/v1/peer/events`, {
+      ca: tlsB.cert,
+      method: "POST",
+      headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+    }, (response) => { readJsonBody(response).then(resolve, reject); });
+    request.once("error", reject);
+    request.end(JSON.stringify({ envelope: sender.getItem(eventId).envelope }));
+  });
+  expect(publicReceipt).toEqual({ eventId, delivery: "confirmed", duplicate: true });
 });
 
 test("a pin mismatch keeps HTTP and WSS credentials and payload off the TLS connection", async () => {

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createNodeServer, createPeerServer } from "./server.js";
-import { NodeStore, readPeerConfig } from "./store.js";
+import { NodeStore, readActionGrants, readPeerConfig } from "./store.js";
 
 const localPort = Number(process.env.LINKO_PORT ?? process.argv[2] ?? 8787);
 const peerPort = Number(process.env.LINKO_PEER_PORT ?? 8788);
@@ -12,7 +12,8 @@ for (const [name, port] of [["LINKO_PORT", localPort], ["LINKO_PEER_PORT", peerP
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`${name} must be a TCP port between 0 and 65535`);
 }
 const peers = process.env.LINKO_PEERS_FILE ? readPeerConfig(process.env.LINKO_PEERS_FILE) : [];
-const store = new NodeStore({ peers });
+const actionGrants = process.env.LINKO_ACTION_POLICY_FILE ? readActionGrants(process.env.LINKO_ACTION_POLICY_FILE) : [];
+const store = new NodeStore({ peers, actionGrants });
 const peerWss = process.env.LINKO_PEER_WSS !== "0";
 const localServer = createNodeServer({ store, peerWss });
 const keyPath = process.env.LINKO_TLS_KEY;

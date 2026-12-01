@@ -70,3 +70,24 @@ WSS receipts confirm the receive transaction. Local read markers and action deci
 `pnpm node:recovery-smoke` runs two real node processes against temporary SQLite databases and a self-signed HTTPS peer. It durably receives an event, kills the sending node before the peer acknowledgement, restarts it, and checks that the outbox retries and the peer still has one event. It also restarts the receiving node, resumes a cursor after a read change, and checks that both nodes converge on the same event set. The fixture uses the unset-by-default `LINKO_TEST_PEER_ACK_DELAY_MS` process setting only to place the forced-exit boundary after durable peer receipt.
 
 `pnpm node:peer-recovery-smoke` runs the WSS profile and also exercises a receiving process stopped before commit, resumption from a REST checkpoint, and reconfiguration to a new endpoint with the same pairing.
+
+## Local capability grants
+
+Inspect the exact request in the inbox, including its event ID, action ID, capability, peer scope, and byte count. To allow approval, put a grant in an owner-readable JSON file such as `.linko/action-policy.json`. Replace the example event ID, peer, and expiry with those for the request.
+
+```json
+{
+  "grants": [
+    {
+      "eventId": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "actionId": "share-summary",
+      "capability": "context.share",
+      "peerIds": ["peer:review"],
+      "maxBytes": 4096,
+      "expiresAt": "2030-01-01T13:00:00Z"
+    }
+  ]
+}
+```
+
+Set mode `0600` and start the node with `LINKO_ACTION_POLICY_FILE=.linko/action-policy.json`. The file can contain up to 256 grants. The node loads the file at startup. To revoke a grant, remove its entry and restart. Expiry and revocation block new approvals and preserve prior audit records. [Policy specification](../../docs/specs/0008-action-policy-boundary.md)

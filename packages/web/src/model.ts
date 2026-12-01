@@ -89,12 +89,30 @@ export interface Semantic {
   readonly availableActions: readonly string[];
 }
 
+export interface ScopedAction {
+  readonly actionId: string;
+  readonly capability: 'peer.send' | 'context.share' | 'agent.delegate';
+  readonly peerIds: readonly string[];
+  readonly bytes: number;
+}
+
 export interface Policy {
-  readonly risk: Risk;
+  readonly risk: Risk | 'unknown';
   readonly requiresApproval: boolean;
   readonly expiresAt: number | null;
   readonly hopLimit: number | null;
   readonly fanoutLimit: number | null;
+  readonly byteLimit: number | null;
+  readonly action: ScopedAction | null;
+  readonly audience: string | null;
+  readonly authority: string;
+  readonly version: string | null;
+}
+
+export interface ActionDecisionFact {
+  readonly actionId: string;
+  readonly status: 'approved' | 'rejected';
+  readonly at: number;
 }
 
 export interface DeviceFacts {
@@ -110,6 +128,8 @@ export interface EnvelopeFacts {
   readonly inbox: InboxState;
   readonly acknowledgement: AckState;
   readonly action: ActionState;
+  readonly decisionActionId: string | null;
+  readonly actionDecisions: readonly ActionDecisionFact[];
   readonly delegation: DelegationState | null;
   readonly devices: readonly DeviceFacts[];
 }
@@ -212,7 +232,7 @@ function asDevices(value: unknown): DeviceFacts[] {
 }
 
 function asTimestamp(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 8_640_000_000_000_000) return value;
   if (typeof value === 'string') {
     const parsed = Date.parse(value);
     if (Number.isFinite(parsed)) return parsed;
@@ -222,6 +242,51 @@ function asTimestamp(value: unknown): number | null {
 
 function asBoundedInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? value : null;
+}
+
+function asCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function declaredIdentity(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string') return asLongText(value, 400);
+  try { return asLongText(JSON.stringify(value), 400); }
+  catch { return null; }
+}
+
+function exactIdentifier(value: unknown): string | null {
+  return typeof value === 'string' && asText(value, 256) === value ? value : null;
+}
+
+function identifiers(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, max).flatMap((entry: unknown) => {
+    const identifier = exactIdentifier(entry);
+    return identifier === null ? [] : [identifier];
+  });
+}
+
+function asScopedAction(value: unknown): ScopedAction | null {
+  const action = asRecord(value);
+  const actionId = exactIdentifier(action?.actionId);
+  const capability = asEnum(action?.capability, ['peer.send', 'context.share', 'agent.delegate'] as const);
+  const bytes = asCount(action?.bytes);
+  const peers = identifiers(action?.peerIds, 8);
+  if (!actionId || capability === null || bytes === null || !Array.isArray(action?.peerIds)
+    || peers.length === 0 || peers.length !== action.peerIds.length) return null;
+  return { actionId, capability, peerIds: peers, bytes };
+}
+
+function asActionDecisions(value: unknown): ActionDecisionFact[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 6).flatMap((entry: unknown) => {
+    const fact = asRecord(entry);
+    const actionId = exactIdentifier(fact?.actionId);
+    const status = asEnum(fact?.status, ['approved', 'rejected'] as const);
+    const at = asTimestamp(fact?.at);
+    return actionId && status && at !== null ? [{ actionId, status, at }] : [];
+  });
 }
 
 /**
@@ -254,6 +319,16 @@ export function parseEnvelope(value: unknown): Envelope | null {
   const semanticRecord = asRecord(record['semantic']) ?? {};
   const policyRecord = asRecord(record['policy']) ?? {};
   const factsRecord = asRecord(record['facts']) ?? {};
+  const sealRecord = asRecord(record['seal']);
+  const availableActions = identifiers(semanticRecord['availableActions'], MAX.actions);
+  const scopedAction = asScopedAction(policyRecord['action']);
+  const defaultActionId = policyRecord['action'] === undefined
+    ? availableActions.includes('approve') ? 'approve' : availableActions.includes('primary') ? 'primary'
+      : availableActions.length === 1 ? availableActions[0] ?? null : null
+    : scopedAction?.actionId ?? null;
+  const decisionActionId = factsRecord['decisionActionId'] === undefined
+    ? defaultActionId
+    : exactIdentifier(factsRecord['decisionActionId']);
   const bodyRef = asRecord(record['bodyRef']);
   const surfaceRecord = asRecord(record['surfaceRef']);
 
@@ -275,14 +350,19 @@ export function parseEnvelope(value: unknown): Envelope | null {
     semantic: {
       intent: asEnum(semanticRecord['intent'], INTENTS) ?? 'inform',
       contextRefs: asRefs(semanticRecord['contextRefs']),
-      availableActions: asRefs(semanticRecord['availableActions']).slice(0, MAX.actions),
+      availableActions,
     },
     policy: {
-      risk: asEnum(policyRecord['risk'], RISKS) ?? 'low',
+      risk: policyRecord['risk'] === undefined ? 'low' : asEnum(policyRecord['risk'], RISKS) ?? 'unknown',
       requiresApproval: policyRecord['requiresApproval'] === true,
       expiresAt: asTimestamp(policyRecord['expiresAt']),
       hopLimit: asBoundedInt(policyRecord['hopLimit']),
-      fanoutLimit: asBoundedInt(policyRecord['fanoutLimit']),
+      fanoutLimit: asCount(policyRecord['fanoutLimit']),
+      byteLimit: asCount(policyRecord['byteLimit']),
+      action: scopedAction,
+      audience: declaredIdentity(record['audience'] ?? policyRecord['audience'] ?? sealRecord?.['audience']),
+      authority: declaredIdentity(record['authority'] ?? policyRecord['authority'] ?? sealRecord?.['authority']) ?? actorId,
+      version: declaredIdentity(record['policyVersion'] ?? policyRecord['policyVersion'] ?? policyRecord['version']),
     },
     inlineBody: asLongText(record['inlineBody'], MAX.body) ?? asLongText(record['body'], MAX.body),
     parents: asRefs(record['parents'], 8),
@@ -298,6 +378,8 @@ export function parseEnvelope(value: unknown): Envelope | null {
       inbox: asEnum(factsRecord['inbox'], INBOX_STATES) ?? 'absent',
       acknowledgement: asEnum(factsRecord['acknowledgement'], ACK_STATES) ?? 'absent',
       action: asEnum(factsRecord['action'], ACTION_STATES) ?? 'requested',
+      decisionActionId,
+      actionDecisions: asActionDecisions(factsRecord['actionDecisions']),
       delegation: asEnum(factsRecord['delegation'], DELEGATION_STATES),
       devices: asDevices(factsRecord['devices']),
     },
@@ -477,7 +559,7 @@ export function buildHumanEnvelope(
       requiresApproval: draft.requiresApproval,
       expiresAt: null,
       hopLimit: 5,
-      fanoutLimit: 8,
+      fanoutLimit: 1,
     },
     createdAt: new Date(options.now).toISOString(),
   };
@@ -490,7 +572,15 @@ export function buildHumanEnvelope(
 }
 
 export function isDraftSendable(draft: ComposeDraft): boolean {
-  return draft.peerId.trim() !== '' && draft.title.trim() !== '';
+  return draft.peerId.trim() !== '' && draft.title.trim() !== '' && draftApprovalIssue(draft) === null;
+}
+
+export function draftApprovalIssue(draft: ComposeDraft): string | null {
+  if (!draft.requiresApproval) return null;
+  if (draft.risk === 'high' || draft.intent === 'command' || draft.intent === 'delegate') {
+    return '高风险、命令和委派需要包含能力与预算的动作方案。';
+  }
+  return draft.intent === 'request' ? null : '需要接收方批准时，请将意图设为请求。';
 }
 
 /* ------------------------------------------------------------------ *
@@ -518,6 +608,31 @@ export interface DecisionRecord {
 }
 
 export type DecisionLedger = Readonly<Record<string, readonly DecisionRecord[]>>;
+const MAX_DECISION_ATTEMPTS = 6;
+
+export function restoreDecisions(value: unknown): DecisionLedger {
+  const source = asRecord(value);
+  if (source === null) return {};
+  const records: [string, DecisionRecord[]][] = [];
+  for (const [envelopeId, history] of Object.entries(source)) {
+    if (!Array.isArray(history)) continue;
+    const attempts = history.slice(-MAX_DECISION_ATTEMPTS).flatMap((entry: unknown): DecisionRecord[] => {
+      const attempt = asRecord(entry);
+      const intent = asEnum(attempt?.intent, ['approve', 'reject'] as const);
+      const actionId = exactIdentifier(attempt?.actionId);
+      const status = asEnum(attempt?.status, ['pending', 'confirmed', 'failed'] as const);
+      const at = asTimestamp(attempt?.at);
+      if (!intent || !actionId || !status || at === null || attempt?.envelopeId !== envelopeId) return [];
+      return [{
+        envelopeId, intent, actionId, at,
+        status: status === 'pending' ? 'failed' : status,
+        error: status === 'pending' ? '上次提交结果未知，可重试同一动作。' : asLongText(attempt.error, 600),
+      }];
+    });
+    if (attempts.length > 0) records.push([envelopeId, attempts]);
+  }
+  return Object.fromEntries(records);
+}
 
 /** The action state a successful decision asks the node for. */
 export function intentToActionState(intent: DecisionIntent): ActionState {
@@ -529,16 +644,17 @@ export function recordDecision(
   envelopeId: string,
   intent: DecisionIntent,
   now: number,
+  actionId: string = intent,
 ): { ledger: DecisionLedger; record: DecisionRecord } {
   const record: DecisionRecord = {
     envelopeId,
     intent,
-    actionId: intent,
+    actionId,
     status: 'pending',
     at: now,
     error: null,
   };
-  const existing = ledger[envelopeId] ?? [];
+  const existing = (ledger[envelopeId] ?? []).slice(1 - MAX_DECISION_ATTEMPTS);
   return { ledger: { ...ledger, [envelopeId]: [...existing, record] }, record };
 }
 
@@ -592,7 +708,7 @@ export function needsDecision(envelope: Envelope, ledger: DecisionLedger, now: n
   if (isPending(ledger, envelope.id)) return false;
   const decision = currentDecision(ledger, envelope.id);
   if (decision?.status === 'confirmed') return false;
-  return envelope.policy.requiresApproval || action === 'awaiting_approval';
+  return envelope.facts.decisionActionId !== null && (envelope.policy.requiresApproval || action === 'awaiting_approval');
 }
 
 export interface Progress {
@@ -757,9 +873,9 @@ export function presentationToken(devices: readonly DeviceFacts[]): string {
   return `unseen:0-of-${total}`;
 }
 
-export function riskTone(risk: Risk): Tone {
+export function riskTone(risk: Policy['risk']): Tone {
   if (risk === 'high') return 'bad';
-  if (risk === 'medium') return 'attention';
+  if (risk === 'medium' || risk === 'unknown') return 'attention';
   return 'neutral';
 }
 

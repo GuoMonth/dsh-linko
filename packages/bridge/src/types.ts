@@ -20,6 +20,15 @@ export interface LinkoEvent extends Record<string, unknown> {
 /** A draft has no id until the node commits it as an immutable event. */
 export type LinkoDraft = Record<string, unknown>;
 
+export interface ScopedAskAction {
+  readonly actionId: string;
+  readonly capability: "peer.send" | "context.share" | "agent.delegate";
+  readonly peerIds: readonly string[];
+  readonly bytes: number;
+  readonly fanoutLimit: number;
+  readonly byteLimit: number;
+}
+
 export interface AskInput {
   readonly title: string;
   readonly body: string;
@@ -29,6 +38,7 @@ export interface AskInput {
   readonly contextRefs?: readonly string[];
   readonly expiresAt?: string | null;
   readonly requiresApproval?: boolean;
+  readonly action?: ScopedAskAction;
   readonly targetPeerId?: string;
   readonly clientId?: string;
   readonly commandId?: string;

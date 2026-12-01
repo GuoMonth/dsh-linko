@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { createNodeServer } from "../node/dist/server.js";
 
 const execFileAsync = promisify(execFile);
-const { createDshCompanionBridge, LinkoLocalClient } = await import("./dist/index.js");
+const { createDshCompanionBridge, LinkoLocalClient, LinkoBridgeError } = await import("./dist/index.js");
 
 const server = createNodeServer({ dbPath: ":memory:", nodeId: "node:bridge-contract" });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -64,7 +64,27 @@ try {
   ], { cwd: new URL("../..", import.meta.url).pathname });
   const cliInbox = JSON.parse(cli.stdout);
   assert.equal(cliInbox.events.length, 2);
-  console.log("DSH bridge contract smoke passed: ask -> inbox -> inspect -> draft -> approve -> reply -> CLI inbox");
+  const scoped = await bridge.ask({
+    title: "Share summary",
+    body: "Please approve sharing the summary with the review peer.",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    action: {
+      actionId: "share-summary",
+      capability: "context.share",
+      peerIds: ["peer:review"],
+      bytes: 64,
+      fanoutLimit: 1,
+      byteLimit: 4096,
+    },
+  });
+  assert.equal(scoped.event.policy.risk, "high");
+  assert.equal(scoped.event.policy.action.capability, "context.share");
+  assert.deepEqual(scoped.event.semantic.availableActions, ["share-summary"]);
+  await assert.rejects(
+    () => bridge.approve({ eventId: scoped.eventId, deviceId: "device:fixture" }),
+    (error) => error instanceof LinkoBridgeError && error.code === "POLICY_CAPABILITY_DENIED",
+  );
+  console.log("DSH bridge contract smoke passed: ask, approval, reply, CLI inbox, and scoped capability denial");
 } finally {
   await new Promise((resolve) => server.close(resolve));
 }

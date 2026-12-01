@@ -17,4 +17,5 @@ export type {
   LinkoDraft,
   LinkoLocalClientOptions,
   ReplyInput,
+  ScopedAskAction,
 } from "./types.js";

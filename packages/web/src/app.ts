@@ -39,16 +39,20 @@ import { SyncQueue } from './sync.js';
 import {
   buildHumanEnvelope,
   currentDecision,
+  draftApprovalIssue,
+  isDraftSendable,
   mergeEnvelopes,
   newEnvelopeCandidates,
   needsDecision,
   nextUndecided,
   recordDecision,
+  restoreDecisions,
   sanitizeText,
   settleDecision,
   summarize,
   type ComposeDraft,
   type DecisionIntent,
+  type DecisionRecord,
   type DecisionLedger,
   type Envelope,
   type Peer,
@@ -181,7 +185,7 @@ const state: State = {
   cursor: readString(KEYS.cursor),
   peers: [],
   peersAvailable: false,
-  decisions: readJson<DecisionLedger>(KEYS.decisions, {}),
+  decisions: restoreDecisions(readJson<unknown>(KEYS.decisions, {})),
   dismissed: new Set(Object.keys(initialDismissals)),
   dismissalTimes: initialDismissals,
   outbox: readJson<SendRecord[]>(KEYS.outbox, []),
@@ -557,72 +561,49 @@ function markPresented(envelope: Envelope): void {
  * ------------------------------------------------------------------ */
 
 async function submitDecision(envelope: Envelope, intent: DecisionIntent): Promise<void> {
-  const { ledger } = recordDecision(state.decisions, envelope.id, intent, Date.now());
+  const actionId = envelope.facts.decisionActionId;
+  if (actionId === null || !needsDecision(envelope, state.decisions, Date.now())) return;
+  const { ledger, record } = recordDecision(state.decisions, envelope.id, intent, Date.now(), actionId);
   state.decisions = ledger;
   state.pendingConfirm = null;
-  persist();
-  announce('正在提交决定…');
-  render();
-
-  if (state.connection !== 'online') {
-    state.decisions = settleDecision(state.decisions, envelope.id, 'failed', '节点未连接，决定没有提交');
-    persist();
-    render();
-    return;
-  }
-
-  const outcome = await postReceipt(state.config.base, {
-    eventId: envelope.id,
-    state: decisionStateFor(intent),
-    actionId: intent,
-    deviceId: state.deviceId,
-  });
-
-  if (!outcome.ok) {
-    state.decisions = settleDecision(state.decisions, envelope.id, 'failed', describeFailure(outcome));
-    persist();
-    announce('决定未提交');
-    render();
-    return;
-  }
-
-  state.decisions = settleDecision(state.decisions, envelope.id, 'confirmed', null);
-  persist();
-  if (outcome.value.envelope !== null) {
-    state.envelopes = mergeEnvelopes(state.envelopes, [outcome.value.envelope]);
-  }
-  announce(intent === 'approve' ? '节点已接受批准' : '节点已接受拒绝');
-  render();
-  // Pull the node's own facts so the action dimension reflects the receipt.
-  await poll();
-  render();
+  await sendDecision(record);
 }
 
 async function retryDecision(envelope: Envelope): Promise<void> {
   const decision = currentDecision(state.decisions, envelope.id);
-  if (decision === null) return;
+  if (decision?.status !== 'failed') return;
   state.decisions = settleDecision(state.decisions, envelope.id, 'pending', null);
-  persist();
-  render();
-  await submitDecisionAfterRetry(envelope, decision.intent);
+  await sendDecision(decision);
 }
 
-/** Re-submit without appending a second record: a retry is the same attempt. */
-async function submitDecisionAfterRetry(envelope: Envelope, intent: DecisionIntent): Promise<void> {
-  const outcome = await postReceipt(state.config.base, {
-    eventId: envelope.id,
-    state: decisionStateFor(intent),
-    actionId: intent,
-    deviceId: state.deviceId,
-  });
+async function sendDecision(record: DecisionRecord): Promise<void> {
+  persist();
+  announce('正在提交决定…');
+  render();
+
+  const base = state.config.base;
+  const eventId = record.envelopeId;
+  const outcome = state.connection === 'online'
+    ? await postReceipt(base, {
+        eventId,
+        state: decisionStateFor(record.intent),
+        actionId: record.actionId,
+        deviceId: state.deviceId,
+      })
+    : { ok: false as const, code: 'unreachable', status: null, detail: '' };
+  const pending = currentDecision(state.decisions, eventId);
+  if (state.config.base !== base || pending?.status !== 'pending' || pending.at !== record.at
+    || pending.actionId !== record.actionId || pending.intent !== record.intent) return;
+
   if (!outcome.ok) {
-    state.decisions = settleDecision(state.decisions, envelope.id, 'failed', describeFailure(outcome));
+    state.decisions = settleDecision(state.decisions, eventId, 'failed', describeFailure(outcome));
+    announce('决定未提交');
   } else {
-    state.decisions = settleDecision(state.decisions, envelope.id, 'confirmed', null);
+    state.decisions = settleDecision(state.decisions, eventId, 'confirmed', null);
     if (outcome.value.envelope !== null) {
       state.envelopes = mergeEnvelopes(state.envelopes, [outcome.value.envelope]);
     }
-    announce('节点已接受决定');
+    announce(record.intent === 'approve' ? '节点已记录批准' : '节点已记录拒绝');
   }
   persist();
   render();
@@ -687,6 +668,11 @@ async function attemptSend(commandId: string): Promise<void> {
 
 async function composeAndQueue(): Promise<void> {
   const draft = state.draft;
+  if (!isDraftSendable(draft) || state.sending) {
+    state.composeError = draftApprovalIssue(draft);
+    render();
+    return;
+  }
   state.composeError = null;
 
   const envelope = buildHumanEnvelope(draft, {

@@ -56,6 +56,8 @@ await bridge.approve({ eventId: request.eventId, actionId: 'approve' });
 const reply = await bridge.reply({ eventId: request.eventId, body: 'Approved.' });
 ```
 
+提交有范围的请求时，向 `ask` 传入 `action: { actionId, capability, peerIds, bytes, fanoutLimit, byteLimit }` 和 ISO 格式的 `expiresAt`。Bridge 生成一个高风险且需要批准的动作请求。接收节点记录批准前会核验本地授权。`approve` 接受请求的动作 ID。 [动作策略](../../docs/specs/0008-action-policy-boundary.zh.md)
+
 无依赖 CLI 使用同一契约，JSON 可以作为参数传入，也可以从 stdin 读取。在此 checkout 中运行时先构建 package：
 
 ```sh

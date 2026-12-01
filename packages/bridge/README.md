@@ -56,6 +56,8 @@ await bridge.approve({ eventId: request.eventId, actionId: 'approve' });
 const reply = await bridge.reply({ eventId: request.eventId, body: 'Approved.' });
 ```
 
+For a scoped request, pass `action: { actionId, capability, peerIds, bytes, fanoutLimit, byteLimit }` and an ISO `expiresAt` to `ask`. The bridge emits one requested action with high risk and required approval. The receiving node checks its own grant before it records approval. `approve` accepts the requested action ID. [Action policy](../../docs/specs/0008-action-policy-boundary.md)
+
 The dependency-free CLI uses the same contract and accepts JSON as an argument or from stdin. Build the package first when running from this checkout:
 
 ```sh
