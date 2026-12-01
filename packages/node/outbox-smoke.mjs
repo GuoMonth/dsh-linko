@@ -18,9 +18,10 @@ const envelope = {
   createdAt: new Date().toISOString(),
 };
 const sent = store.send(envelope, peer.peerId, "client:smoke", "command:first");
+const job = { eventId: sent.eventId, peerId: peer.peerId };
 for (let attempt = 0; attempt < 8; attempt += 1) {
-  store.markSending(sent.eventId);
-  store.markOutboxResult(sent.eventId, false, "peer offline");
+  store.markSending(job);
+  store.markOutboxResult(job, false, "peer offline");
 }
 assert.equal(store.outbox()[0]?.status, "abandoned");
 assert.equal(store.nextOutbox(), null);

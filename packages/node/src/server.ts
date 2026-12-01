@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
-import { NodeStore, StoreError, outboundPolicyFailure, type NodeStoreOptions, type PendingOutbox } from "./store.js";
+import { NodeStore, StoreError, type NodeStoreOptions, type PendingOutbox } from "./store.js";
 import { decisionActionId } from "./agent-policy.js";
 import { hasGroupScope } from "./group-membership.js";
 import { LiveHub } from "./live.js";
@@ -8,6 +8,8 @@ import { attachPeerLive, PeerLiveSender } from "./peer-live.js";
 import { authenticatePeer, createPeerDelivery, deliverOverHttps, DIRECT_DELIVERY_PATH, GROUP_DELIVERY_PATH, peerReceiptDelayMs, readJsonBody as readBody, record } from "./peer-transport.js";
 
 export { isPeerCertificateValid } from "./peer-transport.js";
+
+const MAX_IN_FLIGHT_DELIVERIES = 4;
 
 export interface NodeServerOptions extends NodeStoreOptions {
   store?: NodeStore;
@@ -115,7 +117,13 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
   if (req.method === "GET" && url.pathname === "/v1/groups/membership") {
     json(res, 200, store.groups.inspect(url.searchParams.get("groupId")), origin, allowedOrigins); return;
   }
-  if (req.method === "GET" && url.pathname === "/v1/outbox") { json(res, 200, { items: store.outbox(queryLimit(url)) }, origin, allowedOrigins); return; }
+  if (req.method === "GET" && url.pathname === "/v1/outbox") {
+    const eventId = url.searchParams.get("eventId");
+    const limit = url.searchParams.has("limit") ? queryLimit(url) : undefined;
+    const items = eventId === null ? store.outbox(limit) : store.outboxForEvent(eventId).slice(0, limit);
+    json(res, 200, { items }, origin, allowedOrigins);
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/v1/sync") { const page = store.sync(url.searchParams.get("cursor") ?? undefined, queryLimit(url)); json(res, 200, { ...page, events: page.events.map((item) => wireEvent(item, store)) }, origin, allowedOrigins); return; }
   if (req.method === "GET" && url.pathname === "/v1/inbox") { json(res, 200, { events: store.inbox(queryLimit(url)).map((item) => wireEvent(item, store)) }, origin, allowedOrigins); return; }
   if (req.method === "GET" && url.pathname.startsWith("/v1/inbox/")) { const eventId = decodeURIComponent(url.pathname.slice("/v1/inbox/".length)); json(res, 200, wireEvent(store.getItem(eventId), store), origin, allowedOrigins); return; }
@@ -147,64 +155,64 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
 }
 function jsonBody(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : (() => { throw new StoreError("INVALID_INPUT", "request body must be a JSON object"); })(); }
 
-function authorizeGroupDelivery(store: NodeStore, pending: PendingOutbox): boolean {
+function authorizeDelivery(store: NodeStore, pending: PendingOutbox): boolean {
   try {
-    store.requireGroupOutbound(pending.envelope, pending.item.peerId);
+    store.requireOutboundDelivery(pending.envelope, pending.item.peerId);
     return true;
   } catch (error) {
     if (!(error instanceof StoreError)) throw error;
-    store.markOutboxResult(pending.item.eventId, false, `${error.code}: ${error.message}`, true);
+    store.markOutboxResult(pending.item, false, `${error.code}: ${error.message}`, true);
     return false;
   }
 }
 
 async function deliver(pending: PendingOutbox, store: NodeStore, live: PeerLiveSender | undefined, signal: AbortSignal): Promise<void> {
-  const { item: { eventId }, envelope, peer } = pending;
-  const budget = outboundPolicyFailure(envelope);
-  if (budget) {
-    store.markOutboxResult(eventId, false, `${budget.code}: ${budget.message}`, true);
-    return;
-  }
+  const { item, envelope, peer } = pending;
+  if (!authorizeDelivery(store, pending)) return;
   if (!peer) {
-    store.markOutboxResult(eventId, false, "PEER_NOT_FOUND: peer is not configured", true);
+    store.markOutboxResult(item, false, "PEER_NOT_FOUND: peer is not configured", true);
     return;
   }
   const delivery = createPeerDelivery(envelope, store.nodeId);
-  if (!authorizeGroupDelivery(store, pending)) return;
-  store.markSending(eventId);
+  store.markSending(item);
   try {
     if (!await live?.send(peer, delivery)) {
-      if (signal.aborted || store.isClosed || !authorizeGroupDelivery(store, pending)) return;
+      if (signal.aborted || store.isClosed || !authorizeDelivery(store, pending)) return;
       await deliverOverHttps(peer, delivery, signal);
     }
   } catch (error) {
     if (!store.isClosed && !signal.aborted) {
-      store.markOutboxResult(eventId, false, error instanceof Error ? error.message : "peer delivery failed");
+      store.markOutboxResult(item, false, error instanceof Error ? error.message : "peer delivery failed");
     }
     return;
   }
-  if (!store.isClosed && !signal.aborted) store.markOutboxResult(eventId, true);
+  if (!store.isClosed && !signal.aborted) store.markOutboxResult(item, true);
 }
 
 function startDeliveryWorker(store: NodeStore, liveEnabled: boolean): () => void {
   const live = liveEnabled ? new PeerLiveSender() : undefined;
   const shutdown = new AbortController();
-  let running = false;
-  const tick = async () => {
-    if (running || shutdown.signal.aborted || store.isClosed) return;
-    running = true;
+  let inFlight = 0;
+  const reportError = (error: unknown) => {
+    if (!shutdown.signal.aborted) console.error("Peer outbox could not advance", error instanceof Error ? error.message : error);
+  };
+  const tick = () => {
+    if (shutdown.signal.aborted || store.isClosed) return;
     try {
-      while (!shutdown.signal.aborted && !store.isClosed) {
+      while (inFlight < MAX_IN_FLIGHT_DELIVERIES) {
         const pending = store.nextOutbox();
         if (!pending) return;
-        await deliver(pending, store, live, shutdown.signal);
+        inFlight++;
+        // The delivery marks the job sending before its first await. The next
+        // selection skips that peer while its attempt is in flight.
+        void deliver(pending, store, live, shutdown.signal).catch(reportError).finally(() => { inFlight--; });
       }
     } catch (error) {
-      if (!shutdown.signal.aborted) console.error("Peer outbox could not advance", error instanceof Error ? error.message : error);
-    } finally { running = false; }
+      reportError(error);
+    }
   };
-  const timer = setInterval(() => { void tick(); }, 100);
-  void tick();
+  const timer = setInterval(tick, 100);
+  tick();
   return () => {
     clearInterval(timer);
     shutdown.abort();

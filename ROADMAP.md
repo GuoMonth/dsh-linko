@@ -49,7 +49,7 @@ Exercise firewall blocking, Wi-Fi client isolation, and actual device sleep and 
 
 ## Phase 3 — Envelope UI and Agent policy
 
-The Phase 3 approval profile is implemented. The node enforces scope and budgets at approval, and the inbox provides a human review and decision trail. [Action policy](docs/specs/0008-action-policy-boundary.md) · [ADR 0012](docs/decisions/0012-local-agent-approval-policy.md)
+The Phase 3 approval profile landed on main and passed post-merge CI. The node enforces scope and budgets at approval, and the inbox provides a human review and decision trail. [PR #4](https://github.com/GuoMonth/dsh-linko/pull/4) · [Main branch CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46597385620) · [Action policy](docs/specs/0008-action-policy-boundary.md) · [ADR 0012](docs/decisions/0012-local-agent-approval-policy.md)
 
 - The UI renders the cover first, keeps untrusted surfaces inert, and distinguishes human, delegated Agent, autonomous Agent, and system authorship.
 - People can inspect the sender, authority, context, audience, exact action, capability, peer scope, and budgets before approving. High-risk requests, commands, and delegations require a matching local grant and an unexpired scope.
@@ -60,16 +60,23 @@ Acceptance evidence comes from `pnpm test`, `pnpm contract:smoke`, `pnpm bridge:
 
 ## Phase 4a — Groups over the event log
 
-The paired prototype uses signed membership commits and sends signed human posts between two active devices through the durable outbox. The node keeps each device's read state local. [Group delivery](docs/specs/0004-group-chat-and-e2ee.md#paired-group-delivery-prototype) · [ADR 0013](docs/decisions/0013-paired-group-delivery.md)
+The two-device prototype landed on main. Three-node delivery has passed the container fixture. Phase 4a is in progress. [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [Group delivery](docs/specs/0004-group-chat-and-e2ee.md#paired-group-delivery-prototype) · [ADR 0014](docs/decisions/0014-per-recipient-outbox.md)
 
-The Docker check runs two isolated nodes with separate SQLite databases. It exercises bidirectional delivery, HTTPS fallback, network disconnection, process pause, and receiver crash after commit. It verifies REST cursor catch-up, one inbox item after retries, and stopping a queued delivery after an observed member removal. The Phase 2 field validation remains an exit gate.
+### Implemented and verified
 
-- Keep the dependency-free group membership reducer as a domain kernel and define one designated membership signer per group.
-- Enforce the 500 active-principal profile at signed version commits; initial profile permits one active device per principal.
-- Use bounded direct fan-out and unicast/bounded read receipts.
-- Measure 2, 50, 200, and 500 principals at the actual device count.
+- Operators import the same signed membership commits at each node. The reducer applies the 500-active-principal cap and one active device per principal. Each post commits one outbox job per remote recipient. Read state stays local.
+- `pnpm node:group-pair-smoke` passed in the Node.js 24.22.3 job on main. It verifies bidirectional delivery, HTTPS fallback, recovery after network disconnect and process pause, and a receiver crash after durable commit. REST catch-up returns one inbox item after retries. An observed member removal stops queued delivery. [Main branch CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46600781375)
+- `pnpm node:group-fanout-smoke` verifies that an online recipient confirms while another recipient is paused. After sender restart, the confirmed job stays complete and the restarted attempt catches up once on the original event ID.
 
-Exit evidence: cap-boundary concurrency, signer loss, conflict quarantine, reconnect, receipt amplification, and queue limits are reported.
+### Next
+
+- Define how nodes obtain missing signed membership commits before automating their distribution. Scope and bound any optional shared receipts and send them by unicast.
+- Design bounded delivery batches for rosters that exceed the node's pending-job budget before measuring the largest profiles.
+
+### Remaining release acceptance
+
+- Complete Phase 2 field validation for firewall blocking, Wi-Fi client isolation, and physical device sleep and resume.
+- Measure delivery at 2, 50, 200, and 500 principals at the actual device count. Record p95 latency, bytes, connections, queue depth, receipt amplification, and recovery time. Include fault traces for concurrent joins at the cap, signer loss, conflict quarantine, and reconnect. [Group specification](docs/specs/0004-group-chat-and-e2ee.md#evidence-before-release)
 
 ## Phase 4b — Message-layer E2EE
 

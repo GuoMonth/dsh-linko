@@ -8,15 +8,20 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
 
-const work = mkdtempSync(join(tmpdir(), "linko-group-pair-"));
+const fanout = process.argv.includes("--fanout");
+const work = mkdtempSync(join(tmpdir(), "linko-group-delivery-"));
 const lab = "linko-group-" + randomBytes(6).toString("hex");
 const image = process.env.LINKO_TEST_NODE_IMAGE ?? "node:24.22.3-bookworm-slim";
 const a = { name: lab + "-a", id: "device-a", principal: "person:a" };
 const b = { name: lab + "-b", id: "device-b", principal: "person:b" };
-const groupId = "group:pair-fixture";
+const c = { name: lab + "-c", id: "device-c", principal: "person:c" };
+const devices = fanout ? [a, b, c] : [a, b];
+const groupId = fanout ? "group:fanout-fixture" : "group:pair-fixture";
+const membershipPath = "/v1/groups/membership";
+const inspectionPath = membershipPath + "?groupId=" + encodeURIComponent(groupId);
 const signer = { principalId: "person:authority", deviceId: "device-authority" };
 const authority = generateKeyPairSync("ed25519");
-const peerSecret = randomBytes(32).toString("hex");
+const pairingSecrets = new Map();
 const containers = new Set();
 let hasNetwork = false;
 let paused;
@@ -57,12 +62,18 @@ function stageApplication() {
   return app;
 }
 
-function runDevice(device, peer, app, groups, peerWss = true) {
+function pairingSecret(device, peer) {
+  const pair = [device.id, peer.id].sort().join(":");
+  if (!pairingSecrets.has(pair)) pairingSecrets.set(pair, randomBytes(32).toString("hex"));
+  return pairingSecrets.get(pair);
+}
+
+function runDevice(device, peers, app, groups, peerWss = true) {
   ownFile(join(device.directory, "groups.json"), JSON.stringify({ groups }));
-  ownFile(join(device.directory, "peers.json"), JSON.stringify({ peers: [{
+  ownFile(join(device.directory, "peers.json"), JSON.stringify({ peers: peers.map((peer) => ({
     peerId: peer.id, label: peer.id, endpoint: "https://" + peer.name + ":8788",
-    certSha256: peer.fingerprint, bearerSecret: peerSecret,
-  }] }));
+    certSha256: peer.fingerprint, bearerSecret: pairingSecret(device, peer),
+  })) }));
   const uid = process.getuid?.();
   const gid = process.getgid?.();
   docker("create", "--name", device.name, "--network", lab, "--cap-drop", "ALL",
@@ -73,7 +84,7 @@ function runDevice(device, peer, app, groups, peerWss = true) {
     "-e", "LINKO_DB=/data/node.sqlite", "-e", "LINKO_NODE_ID=" + device.id,
     "-e", "LINKO_PEERS_FILE=/data/peers.json", "-e", "LINKO_GROUPS_FILE=/data/groups.json",
     "-e", "LINKO_GROUP_SIGNING_KEY=/data/device.key", "-e", "LINKO_TLS_KEY=/data/tls.key",
-    "-e", "LINKO_TLS_CERT=/data/tls.crt", "-e", "LINKO_TEST_PEER_ACK_DELAY_MS=2500", "-e", "LINKO_PEER_WSS=" + Number(peerWss),
+    "-e", "LINKO_TLS_CERT=/data/tls.crt", "-e", "LINKO_TEST_PEER_ACK_DELAY_MS=" + (fanout ? 0 : 2500), "-e", "LINKO_PEER_WSS=" + Number(peerWss),
     image, "node", "/app/dist/cli.js");
   containers.add(device);
   docker("start", device.name);
@@ -127,8 +138,13 @@ function post(device, commandId, expected = 202, author = device.principal) {
   }, expected);
 }
 
-function outbox(device, eventId) {
-  return request(device, "/v1/outbox").items.find((item) => item.eventId === eventId);
+function eventJobs(device, eventId) {
+  return request(device, "/v1/outbox?eventId=" + encodeURIComponent(eventId)).items;
+}
+
+function outbox(device, eventId, peerId) {
+  const items = eventJobs(device, eventId);
+  return peerId === undefined ? items[0] : items.find((item) => item.peerId === peerId);
 }
 
 function inbox(device, eventId) {
@@ -140,36 +156,14 @@ function sync(device, cursor) {
   return request(device, "/v1/sync" + query);
 }
 
-async function confirmed(device, eventId) {
-  return waitFor("durable confirmation for " + device.id, () => {
-    const item = outbox(device, eventId);
+async function confirmed(device, eventId, peerId) {
+  return waitFor("durable confirmation for " + (peerId ?? device.id), () => {
+    const item = outbox(device, eventId, peerId);
     return item?.status === "confirmed" ? item : undefined;
   });
 }
 
-try {
-  const app = stageApplication();
-  prepareDevice(a);
-  prepareDevice(b);
-  const groups = [{
-    groupId,
-    authority: { ...signer, publicKey: authority.publicKey.export({ type: "spki", format: "pem" }) },
-    deviceKeys: { [a.id]: a.publicKey, [b.id]: b.publicKey },
-  }];
-  docker("network", "create", "--internal", lab);
-  hasNetwork = true;
-  runDevice(a, b, app, groups);
-  runDevice(b, a, app, groups);
-  for (const device of [a, b]) await waitFor(device.id + " startup", () => request(device, "/v1/health").nodeId === device.id);
-
-  const membership = signedCommit(1, null, [a, b].map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id })));
-  const membershipPath = "/v1/groups/membership";
-  const inspectionPath = membershipPath + "?groupId=" + encodeURIComponent(groupId);
-  assert.equal(request(a, membershipPath, { ...membership, signature: "forged" }, 409).reason, "invalid-signature");
-  assert.equal(post(a, "missing-roster", 409).error.code, "GROUP_HEAD_REQUIRED");
-  for (const device of [a, b]) assert.equal(request(device, membershipPath, membership).headHash, membership.commitHash);
-  assert.equal(post(a, "wrong-author", 403, b.principal).error.code, "GROUP_POST_INVALID");
-
+async function testPair(app, groups, membership) {
   const initial = post(a, "first");
   const reply = post(b, "reply");
   await confirmed(a, initial.eventId);
@@ -214,7 +208,7 @@ try {
 
   docker("rm", "-f", b.name);
   containers.delete(b);
-  runDevice(b, a, app, groups, false);
+  runDevice(b, [a], app, groups, false);
   await waitFor("HTTPS-only recipient startup", () => request(b, "/v1/health").nodeId === b.id);
   const fallback = post(a, "https-only-recipient");
   await confirmed(a, fallback.eventId);
@@ -231,6 +225,73 @@ try {
   assert.equal(post(a, "new-post-after-removal", 409).error.code, "GROUP_PAIR_REQUIRED");
   assert.equal(post(a, "revoked-before-retry").duplicate, true);
   console.log("Observed member removal stopped pending delivery and prevented a new group post");
+}
+
+async function testFanout() {
+  const warmup = post(a, "warmup");
+  await confirmed(a, warmup.eventId, b.id);
+  await confirmed(a, warmup.eventId, c.id);
+  const pausedCheckpoint = sync(b).nextCursor;
+  const onlineCheckpoint = sync(c).nextCursor;
+
+  // Pause the first queued recipient with a live session. The second
+  // recipient must confirm while the first attempt is still outstanding.
+  docker("pause", b.name);
+  paused = b;
+  const pending = post(a, "offline-recipient");
+  const online = await confirmed(a, pending.eventId, c.id);
+  assert.equal(online.attempts, 1);
+  const stalled = outbox(a, pending.eventId, b.id);
+  assert.equal(stalled.status, "sending");
+  assert.equal(stalled.attempts, 1);
+  assert.equal(inbox(a, pending.eventId)[0].facts.outbound, "sending");
+  const delivered = sync(c, onlineCheckpoint);
+  assert.deepEqual(delivered.events.map((event) => event.eventId), [pending.eventId]);
+  console.log("Three-node group delivery confirmed the online recipient while another attempt was still in flight");
+
+  docker("kill", "--signal", "KILL", a.name);
+  docker("start", a.name);
+  await waitFor("sender restart", () => request(a, "/v1/health").nodeId === a.id);
+  assert.deepEqual(outbox(a, pending.eventId, c.id), online);
+  const retry = post(a, "offline-recipient");
+  assert.equal(retry.duplicate, true);
+  assert.equal(retry.eventId, pending.eventId);
+
+  docker("unpause", b.name);
+  paused = undefined;
+  const recovered = await confirmed(a, pending.eventId, b.id);
+  assert.ok(recovered.attempts >= 2);
+  assert.deepEqual(outbox(a, pending.eventId, c.id), online);
+  assert.equal(eventJobs(a, pending.eventId).length, 2);
+  assert.equal(inbox(a, pending.eventId)[0].facts.outbound, "confirmed");
+  assert.deepEqual(sync(b, pausedCheckpoint).events.map((event) => event.eventId), [pending.eventId]);
+  assert.deepEqual(sync(c, delivered.nextCursor).events, []);
+  assert.equal(inbox(b, pending.eventId).length, 1);
+  assert.equal(inbox(c, pending.eventId).length, 1);
+  console.log("Sender restart retried only the unconfirmed recipient and both inboxes kept one copy of the same event");
+}
+
+try {
+  const app = stageApplication();
+  for (const device of devices) prepareDevice(device);
+  const groups = [{
+    groupId,
+    authority: { ...signer, publicKey: authority.publicKey.export({ type: "spki", format: "pem" }) },
+    deviceKeys: Object.fromEntries(devices.map((device) => [device.id, device.publicKey])),
+  }];
+  docker("network", "create", "--internal", lab);
+  hasNetwork = true;
+  for (const device of devices) runDevice(device, devices.filter((peer) => peer !== device), app, groups);
+  for (const device of devices) await waitFor(device.id + " startup", () => request(device, "/v1/health").nodeId === device.id);
+
+  const membership = signedCommit(1, null, devices.map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id })));
+  assert.equal(request(a, membershipPath, { ...membership, signature: "forged" }, 409).reason, "invalid-signature");
+  assert.equal(post(a, "missing-roster", 409).error.code, "GROUP_HEAD_REQUIRED");
+  for (const device of devices) assert.equal(request(device, membershipPath, membership).headHash, membership.commitHash);
+  assert.equal(post(a, "wrong-author", 403, b.principal).error.code, "GROUP_POST_INVALID");
+
+  if (fanout) await testFanout();
+  else await testPair(app, groups, membership);
 } catch (error) {
   for (const device of containers) {
     try { console.error(docker("logs", device.name)); } catch { /* Preserve the original failure. */ }

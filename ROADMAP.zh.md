@@ -49,7 +49,7 @@
 
 ## 阶段 3——信封 UI 与 Agent 策略
 
-阶段 3 审批配置档已实现。节点在审批时强制检查范围和预算，收件箱提供人工审阅和决定记录。 [动作策略](docs/specs/0008-action-policy-boundary.zh.md) · [ADR 0012](docs/decisions/0012-local-agent-approval-policy.zh.md)
+阶段 3 审批配置档已合并到主分支，合并后 CI 已通过。节点在审批时强制检查范围和预算，收件箱提供人工审阅和决定记录。 [PR #4](https://github.com/GuoMonth/dsh-linko/pull/4) · [主分支 CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46597385620) · [动作策略](docs/specs/0008-action-policy-boundary.zh.md) · [ADR 0012](docs/decisions/0012-local-agent-approval-policy.zh.md)
 
 - UI 先渲染封面，再请求正文，保持不可信 surface 为惰性内容，并区分人类、受委托 Agent、自主 Agent 和系统作者。
 - 用户可在审批前检查发送者、权限、上下文、受众、确切动作、能力、Peer 范围和预算。高风险请求、命令和委派需要匹配的本地授权及未过期的范围。
@@ -60,16 +60,23 @@
 
 ## 阶段 4a——基于事件日志的群聊
 
-配对原型使用签名成员提交，通过持久 outbox 在两台活跃设备间投递签名的人类帖子。各设备的已读状态保留在本地。 [群聊投递](docs/specs/0004-group-chat-and-e2ee.zh.md#配对群聊投递原型) · [ADR 0013](docs/decisions/0013-paired-group-delivery.zh.md)
+双设备原型已合并到主分支。三节点投递已通过容器测试。阶段 4a 正在推进。 [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [群聊投递](docs/specs/0004-group-chat-and-e2ee.zh.md#配对群聊投递原型) · [ADR 0014](docs/decisions/0014-per-recipient-outbox.zh.md)
 
-Docker 检查运行两个隔离节点，各用自己的 SQLite 数据库，覆盖双向投递、HTTPS 回退、网络断开、进程暂停和收件节点持久提交后崩溃。测试验证 REST 游标追赶、重试后只入箱一次，以及观察到成员移除后停止待投递任务。阶段 2 的实地验证仍是退出条件。
+### 已实现与验证
 
-- 保持无依赖的群成员 Reducer 作为领域内核，并为每群定义一个成员签发者。
-- 在签名版本提交处强制 500 个活跃主体上限；初始配置档每主体一台活跃设备。
-- 用有界直接扇出，以及单播/有界已读回执。
-- 按实际设备数测试 2、50、200、500 个主体。
+- 操作者在各节点分别导入相同的签名成员提交。成员状态机强制 500 个活跃主体上限，每个主体允许一台活跃设备。每条群帖为各远端收件方分别提交 outbox 任务。已读状态留在本地。
+- `pnpm node:group-pair-smoke` 已在主分支的 Node.js 24.22.3 验证线通过。测试覆盖双向投递、HTTPS 回退、断网与进程暂停后的恢复，以及收件节点持久提交后崩溃。重试后 REST 追赶只返回一条入箱消息。发送节点观察到成员移除后停止待投递任务。 [主分支 CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46600781375)
+- `pnpm node:group-fanout-smoke` 验证一个收件方暂停时，在线端仍能确认。发送节点重启后，已确认的任务保持完成，未确认的任务按原事件 ID 追赶并只入箱一次。
 
-退出证据：报告上限处并发、签发者丢失、冲突隔离、重连、回执放大和队列边界。
+### 下一步
+
+- 定义节点如何补取缺失的签名成员提交，再实现自动分发。任何可选的共享回执都应限定覆盖范围与数量，并通过单播发送。
+- 在测量最大规模前，为超出节点待投递任务预算的成员名单设计有界分批投递。
+
+### 剩余发布验收
+
+- 完成阶段 2 的防火墙拦截、Wi-Fi 客户端隔离、实体设备休眠与恢复验证。
+- 按实际设备数测量 2、50、200、500 个主体的投递。记录 p95 延迟、字节数、连接数、队列深度、回执放大和恢复时间。纳入上限处并发加入、签发者丢失、冲突隔离和重连的故障轨迹。 [群聊规格](docs/specs/0004-group-chat-and-e2ee.zh.md#发布前证据)
 
 ## 阶段 4b——消息层 E2EE
 

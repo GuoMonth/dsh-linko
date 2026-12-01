@@ -17,3 +17,4 @@ Decision records capture choices that affect the product boundary, protocol, or 
 - [0011 Paired certificate lifecycle](0011-paired-certificate-lifecycle.md)
 - [0012 Local approval policy for scoped Agent actions](0012-local-agent-approval-policy.md)
 - [0013 Paired group delivery](0013-paired-group-delivery.md)
+- [0014 Per-recipient group delivery jobs](0014-per-recipient-outbox.md)

@@ -38,7 +38,7 @@ interface GroupScope {
   headHash: string;
 }
 
-type PairedRoster = { local: SignerIdentity; remote: SignerIdentity; scope: GroupScope };
+type DeliveryRoster = { local: SignerIdentity; recipients: readonly SignerIdentity[]; scope: GroupScope };
 
 function identifier(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= 256;
@@ -228,31 +228,40 @@ export class GroupMemberships {
     return { ...view(result.state), kind, commitHash, advanced, ...(reason === undefined ? {} : { reason }) };
   }
 
-  pairedRoster(groupId: unknown, localNodeId: string): PairedRoster {
+  deliveryRoster(groupId: unknown, localNodeId: string): DeliveryRoster {
     const { state, deviceKeys } = this.require(groupId);
     if (state.blocked) throw new StoreError("GROUP_MEMBERSHIP_BLOCKED", "group membership is blocked by a conflict", 409);
     if (state.headHash === null) throw new StoreError("GROUP_HEAD_REQUIRED", "group needs a signed membership head", 409);
     const local = state.members.find((member) => member.deviceId === localNodeId);
     if (!local) throw new StoreError("GROUP_NOT_MEMBER", "local node is not an active group member", 403);
-    const remote = state.members.find((member) => member.deviceId !== localNodeId);
-    if (state.members.length !== 2 || remote === undefined) {
-      throw new StoreError("GROUP_PAIR_REQUIRED", "group delivery needs exactly two distinct active devices", 409);
+    if (state.members.length < 2) {
+      throw new StoreError("GROUP_PAIR_REQUIRED", "group delivery needs at least two active devices", 409);
     }
-    if (!deviceKeys.has(local.deviceId) || !deviceKeys.has(remote.deviceId)) {
-      throw new StoreError("GROUP_DEVICE_KEY_REQUIRED", "both group devices need provisioned public keys", 409);
+    const devices = new Set(state.members.map((member) => member.deviceId));
+    if (devices.size !== state.members.length) {
+      throw new StoreError("GROUP_DEVICE_CONFLICT", "active group principals must use distinct device IDs", 409);
     }
-    return { local, remote, scope: { groupId: state.groupId, sequence: state.sequence, headHash: state.headHash } };
+    if (state.members.some((member) => !deviceKeys.has(member.deviceId))) {
+      throw new StoreError("GROUP_DEVICE_KEY_REQUIRED", "active group devices need provisioned public keys", 409);
+    }
+    return {
+      local,
+      recipients: state.members.filter((member) => member.deviceId !== localNodeId),
+      scope: { groupId: state.groupId, sequence: state.sequence, headHash: state.headHash },
+    };
   }
 
-  requireCurrent(envelope: Envelope, localNodeId: string, peerId: string, direction: "inbound" | "outbound", now: string): void {
+  requireCurrent(envelope: Envelope, localNodeId: string, peerId: string, direction: "inbound" | "outbound", now: string): number {
     const scope = scopeOf(envelope);
-    const roster = this.pairedRoster(scope.groupId, localNodeId);
+    const roster = this.deliveryRoster(scope.groupId, localNodeId);
     if (roster.scope.sequence !== scope.sequence || roster.scope.headHash !== scope.headHash) {
       throw new StoreError("GROUP_HEAD_MISMATCH", "group post does not match the current membership head", 409);
     }
-    if (roster.remote.deviceId !== peerId) throw new StoreError("GROUP_NOT_MEMBER", "paired peer is not the active group device", 403);
-    const author = direction === "inbound" ? roster.remote : roster.local;
+    const remote = roster.recipients.find((member) => member.deviceId === peerId);
+    if (!remote) throw new StoreError("GROUP_NOT_MEMBER", "paired peer is not an active group device", 403);
+    const author = direction === "inbound" ? remote : roster.local;
     requireHumanPost(envelope, author.principalId, scope.groupId, now);
+    return roster.recipients.length;
   }
 
   signPost(digest: string, scope: GroupScope, deviceId: string): string {

@@ -17,3 +17,4 @@
 - [0011 配对证书生命周期](0011-paired-certificate-lifecycle.zh.md)
 - [0012 有范围 Agent 动作的本地审批策略](0012-local-agent-approval-policy.zh.md)
 - [0013 配对群聊投递](0013-paired-group-delivery.zh.md)
+- [0014 按收件方记录群聊投递](0014-per-recipient-outbox.zh.md)
