@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { readGroupProfiles, readGroupSigningKey } from "./group-membership.js";
 import { createNodeServer, createPeerServer } from "./server.js";
 import { NodeStore, readActionGrants, readPeerConfig } from "./store.js";
 
@@ -13,7 +14,9 @@ for (const [name, port] of [["LINKO_PORT", localPort], ["LINKO_PEER_PORT", peerP
 }
 const peers = process.env.LINKO_PEERS_FILE ? readPeerConfig(process.env.LINKO_PEERS_FILE) : [];
 const actionGrants = process.env.LINKO_ACTION_POLICY_FILE ? readActionGrants(process.env.LINKO_ACTION_POLICY_FILE) : [];
-const store = new NodeStore({ peers, actionGrants });
+const groupProfiles = process.env.LINKO_GROUPS_FILE ? readGroupProfiles(process.env.LINKO_GROUPS_FILE) : [];
+const groupSigningKey = process.env.LINKO_GROUP_SIGNING_KEY ? readGroupSigningKey(process.env.LINKO_GROUP_SIGNING_KEY) : undefined;
+const store = new NodeStore({ peers, actionGrants, groupProfiles, groupSigningKey });
 const peerWss = process.env.LINKO_PEER_WSS !== "0";
 const localServer = createNodeServer({ store, peerWss });
 const keyPath = process.env.LINKO_TLS_KEY;

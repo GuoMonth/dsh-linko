@@ -71,6 +71,12 @@ WSS receipts confirm the receive transaction. Local read markers and action deci
 
 `pnpm node:peer-recovery-smoke` runs the WSS profile and also exercises a receiving process stopped before commit, resumption from a REST checkpoint, and reconfiguration to a new endpoint with the same pairing.
 
+## Paired group prototype
+
+Run `pnpm node:group-pair-smoke` with a local Linux Docker daemon and OpenSSL. The test creates an internal bridge network, a temporary SQLite directory for each node, and disposable keys. It drives the loopback API with `docker exec` and removes its containers and network on exit. It exercises HTTPS fallback, a disconnected Peer, a paused receiver, a crash after a durable write with a lost receipt, and member removal.
+
+For manual setup, pair two nodes and set `LINKO_GROUPS_FILE` to a mode-`0600` JSON file with a `groups` array. An entry contains `groupId`, an `authority` object with `principalId`, `deviceId`, and PEM `publicKey`, and a `deviceKeys` object mapping node IDs to PEM public keys. Set `LINKO_GROUP_SIGNING_KEY` to each node's own mode-`0600` Ed25519 private key file. Import the same signed membership commit on each node, then send through the loopback group route. The protocol specifies the signed bytes and API shapes. [Group specification](../../docs/specs/0004-group-chat-and-e2ee.md#paired-group-delivery-prototype)
+
 ## Local capability grants
 
 Inspect the exact request in the inbox, including its event ID, action ID, capability, peer scope, and byte count. To allow approval, put a grant in an owner-readable JSON file such as `.linko/action-policy.json`. Replace the example event ID, peer, and expiry with those for the request.

@@ -1,27 +1,20 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual, type KeyObject } from "node:crypto";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { actionBinding, reduceActionDecision, type ActionAttempt } from "./action-policy.js";
 import { checkOutboundBudget, decisionActionId, MAX_ENVELOPE_BYTES, policyRecord, readGrantDocument, requestedActions, type ActionGrant, type LocalActionPolicy, type PolicyFailure } from "./agent-policy.js";
+import { GroupMemberships, hasGroupScope, requireHumanPost, type GroupProfile } from "./group-membership.js";
+import { createPeerDelivery, encodePeerFrame, normalizeFingerprint, PEER_MESSAGE_BYTES } from "./peer-transport.js";
+import { StoreError } from "./store-error.js";
 import type { ActionState, Envelope, EventState, OutboxItem, PeerConfig, SyncItem } from "./types.js";
+
+export { StoreError } from "./store-error.js";
 
 const MAX_BATCH = 100;
 const MAX_STRING = 4096;
 const MAX_OUTBOX_ATTEMPTS = 8;
-
-export class StoreError extends Error {
-  readonly code: string;
-  readonly status: number;
-  readonly details?: Record<string, unknown> | undefined;
-  constructor(code: string, message: string, status = 400, details?: Record<string, unknown>) {
-    super(message);
-    this.name = "StoreError";
-    this.code = code;
-    this.status = status;
-    this.details = details;
-  }
-}
+const MAX_PENDING_GROUP_OUTBOX = 128;
 
 type SqlRow = Record<string, unknown>;
 function asRow(value: unknown): SqlRow | undefined { return value && typeof value === "object" ? value as SqlRow : undefined; }
@@ -99,7 +92,6 @@ function decodeCursor(token: string | undefined, epoch: string, maxCursor: numbe
     throw new StoreError("INVALID_CURSOR", "cursor is not valid", 400);
   }
 }
-export function normalizeFingerprint(value: string): string { return value.replaceAll(":", "").replaceAll(" ", "").toLowerCase(); }
 function validatePeerConfig(config: PeerConfig): PeerConfig {
   let endpoint: URL;
   try { endpoint = new URL(config.endpoint); } catch { throw new StoreError("CONFIG_INVALID", `peer ${config.peerId} endpoint is invalid`); }
@@ -117,17 +109,27 @@ function sendPayloadHash(value: unknown): string {
   return createHash("sha256").update(canonicalize(normalized)).digest("hex");
 }
 
+function requireDirectEnvelope(value: unknown): void {
+  if (hasGroupScope(jsonObject(value))) throw new StoreError("GROUP_SEND_REQUIRED", "use the group send route for group posts", 400);
+}
+
+function unsignedGroupDigest({ id: _id, groupSignature: _signature, ...unsigned }: Envelope): string {
+  return deriveEventId(unsigned);
+}
+
 export interface NodeStoreOptions {
   dbPath?: string | undefined;
   nodeId?: string | undefined;
   peers?: readonly PeerConfig[] | undefined;
   clock?: () => string;
   actionGrants?: readonly ActionGrant[] | undefined;
+  groupProfiles?: readonly GroupProfile[] | undefined;
+  groupSigningKey?: KeyObject | undefined;
 }
 export interface InsertResult { eventId: string; cursor: number; duplicate: boolean; attemptId: string; item: SyncItem; }
 export interface SyncResult { events: SyncItem[]; cursor: string; nextCursor: string; hasMore: boolean; logEpoch: string; }
 export interface SendResult { eventId: string; item: SyncItem; delivery: "queued" | "confirmed"; duplicate: boolean; }
-export interface PendingOutbox { item: OutboxItem; envelope: Envelope; peer: PeerConfig; }
+export interface PendingOutbox { item: OutboxItem; envelope: Envelope; peer: PeerConfig | null; }
 
 export function readActionGrants(path: string): ActionGrant[] {
   try {
@@ -188,6 +190,7 @@ export class NodeStore {
   private readonly clock: () => string;
   private readonly peerMap: Map<string, PeerConfig>;
   private readonly localActionPolicy: LocalActionPolicy;
+  readonly groups: GroupMemberships;
   constructor(options: NodeStoreOptions = {}) {
     this.dbPath = options.dbPath ?? process.env.LINKO_DB ?? ".linko/node.sqlite";
     this.clock = options.clock ?? now;
@@ -222,6 +225,7 @@ export class NodeStore {
       grants: options.actionGrants ?? [],
       hasPeer: (peerId) => this.peerMap.has(peerId),
     };
+    this.groups = new GroupMemberships(this.db, options.groupProfiles ?? [], options.groupSigningKey);
     // A process can die after marking an item sending. Requeue those durable jobs on restart.
     const stale = this.db.prepare("SELECT event_id FROM outbox WHERE status = 'sending'").all() as unknown as SqlRow[];
     for (const row of stale) {
@@ -248,7 +252,7 @@ export class NodeStore {
   }
   health(): { status: "ok"; nodeId: string; storage: "sqlite"; logEpoch: string } { this.db.prepare("SELECT 1").get(); return { status: "ok", nodeId: this.nodeId, storage: "sqlite", logEpoch: this.logEpoch }; }
   nodeInfo(): Record<string, unknown> {
-    return { nodeId: this.nodeId, protocolVersion: "v1", schemaVersion: 2, logEpoch: this.logEpoch, storage: "sqlite", capabilities: { envelopes: true, receipts: true, cursorSync: true, peers: true, send: true, outbox: true, websocketHints: false }, notes: ["REST is the canonical sync path. The durable outbox tracks paired delivery and authenticated HTTPS retries."] };
+    return { nodeId: this.nodeId, protocolVersion: "v1", schemaVersion: 2, logEpoch: this.logEpoch, storage: "sqlite", capabilities: { envelopes: true, receipts: true, cursorSync: true, peers: true, send: true, outbox: true, pairedGroups: this.groups.enabled, websocketHints: false }, notes: ["REST is the canonical sync path. The durable outbox tracks paired delivery and authenticated HTTPS retries."] };
   }
   peers(): Array<{ peerId: string; label: string }> { return [...this.peerMap.values()].map(({ peerId, label }) => ({ peerId, label })); }
   peer(peerId: string): PeerConfig { const peer = this.peerMap.get(stringValue(peerId, "peerId")); if (!peer) throw new StoreError("PEER_NOT_FOUND", "peer is not configured", 404); return peer; }
@@ -289,6 +293,15 @@ export class NodeStore {
 
   private insertEnvelopeTx(value: unknown, attemptId: unknown, commandId: unknown, clientId: unknown, sourcePeerId?: string, ensureIdentity = false, commandPayloadHash?: string): InsertResult {
     const envelope = asEnvelope(value, ensureIdentity); const eventId = envelope.id; const canonical = canonicalize(envelope); const payloadHash = commandPayloadHash ?? createHash("sha256").update(canonical).digest("hex");
+    if (sourcePeerId !== undefined && hasGroupScope(envelope)) {
+      this.groups.verifyPost(envelope, unsignedGroupDigest(envelope), sourcePeerId);
+      const origin = this.db.prepare("SELECT peer_id FROM event_origins WHERE event_id = ?").get(eventId);
+      if (origin === undefined) {
+        this.groups.requireCurrent(envelope, this.nodeId, sourcePeerId, "inbound", this.clock());
+      } else if (origin.peer_id !== sourcePeerId) {
+        throw new StoreError("GROUP_ORIGIN_MISMATCH", "group post belongs to another origin", 403);
+      }
+    }
     const id = typeof attemptId === "string" && attemptId.length > 0 ? stringValue(attemptId, "attemptId") : `attempt:${randomUUID()}`;
     const command = typeof commandId === "string" && commandId.length > 0 ? stringValue(commandId, "commandId") : undefined;
     const client = typeof clientId === "string" && clientId.length > 0 ? stringValue(clientId, "clientId") : "client:local";
@@ -324,12 +337,24 @@ export class NodeStore {
     const cursor = this.addChange(eventId, "arrival");
     return { eventId, cursor, duplicate: false, attemptId: id, item: this.getItem(eventId) };
   }
-  insertEnvelope(value: unknown, attemptId?: unknown, commandId?: unknown, clientId?: unknown, sourcePeerId?: string): InsertResult {
+  private insert(value: unknown, attemptId?: unknown, commandId?: unknown, clientId?: unknown, sourcePeerId?: string): InsertResult {
     this.db.exec("BEGIN IMMEDIATE");
     try { const result = this.insertEnvelopeTx(value, attemptId, commandId, clientId, sourcePeerId); this.commit(); return result; }
     catch (error) { try { this.db.exec("ROLLBACK"); } catch { /* keep original */ } if (error instanceof StoreError) throw error; throw new StoreError("STORAGE_ERROR", "storage operation failed", 500); }
   }
+  insertEnvelope(value: unknown, attemptId?: unknown, commandId?: unknown, clientId?: unknown): InsertResult {
+    requireDirectEnvelope(value);
+    return this.insert(value, attemptId, commandId, clientId);
+  }
+
+  private enqueue(eventId: string, peerId: string): void {
+    const timestamp = now();
+    const inserted = this.db.prepare("INSERT OR IGNORE INTO outbox(event_id, peer_id, status, attempts, next_attempt_at, created_at, updated_at) VALUES (?, ?, 'queued', 0, ?, ?, ?)").run(eventId, peerId, timestamp, timestamp, timestamp);
+    if (Number(inserted.changes) > 0) this.addChange(eventId, "outbox_queued");
+  }
+
   send(value: unknown, peerIdValue: unknown, clientIdValue: unknown, commandIdValue: unknown): SendResult {
+    requireDirectEnvelope(value);
     const peerId = stringValue(peerIdValue, "peerId"); this.peer(peerId);
     const clientId = stringValue(clientIdValue, "clientId"); const commandId = stringValue(commandIdValue, "commandId");
     this.db.exec("BEGIN IMMEDIATE");
@@ -345,9 +370,7 @@ export class NodeStore {
         if (existingOutbox?.status === "rejected") requireOutboundBudget(this.getItem(existingEventId).envelope);
         if (!existingOutbox) {
           requireOutboundBudget(this.getItem(existingEventId).envelope);
-          const timestamp = now();
-          this.db.prepare("INSERT INTO outbox(event_id, peer_id, status, attempts, next_attempt_at, created_at, updated_at) VALUES (?, ?, 'queued', 0, ?, ?, ?)").run(existingEventId, peerId, timestamp, timestamp, timestamp);
-          this.addChange(existingEventId, "outbox_queued");
+          this.enqueue(existingEventId, peerId);
         }
         const existingItem = this.getItem(existingEventId); const out = asRow(this.db.prepare("SELECT status FROM outbox WHERE event_id = ?").get(existingEventId));
         this.commit(); return { eventId: String(existingCommand.event_id), item: existingItem, delivery: out && String(out.status) === "confirmed" ? "confirmed" : "queued", duplicate: true };
@@ -357,8 +380,7 @@ export class NodeStore {
       const timestamp = now();
       const existingOutbox = asRow(this.db.prepare("SELECT peer_id, status FROM outbox WHERE event_id = ?").get(result.eventId));
       if (existingOutbox && String(existingOutbox.peer_id) !== peerId) throw new StoreError("OUTBOX_CONFLICT", "event is already queued for another peer", 409);
-      const insertedOutbox = this.db.prepare("INSERT OR IGNORE INTO outbox(event_id, peer_id, status, attempts, next_attempt_at, created_at, updated_at) VALUES (?, ?, 'queued', 0, ?, ?, ?)").run(result.eventId, peerId, timestamp, timestamp, timestamp);
-      if (Number(insertedOutbox.changes) > 0) this.addChange(result.eventId, "outbox_queued");
+      this.enqueue(result.eventId, peerId);
       if (existingOutbox && ["abandoned", "rejected"].includes(String(existingOutbox.status))) {
         this.db.prepare("UPDATE outbox SET status = 'queued', attempts = 0, next_attempt_at = ?, last_error = NULL, updated_at = ? WHERE event_id = ?").run(timestamp, timestamp, result.eventId);
         this.addChange(result.eventId, "outbox_requeued");
@@ -368,7 +390,64 @@ export class NodeStore {
       return { eventId: result.eventId, item: this.getItem(result.eventId), delivery: outbox && String(outbox.status) === "confirmed" ? "confirmed" : "queued", duplicate: result.duplicate };
     } catch (error) { try { this.db.exec("ROLLBACK"); } catch { /* keep original */ } if (error instanceof StoreError) throw error; throw new StoreError("STORAGE_ERROR", "storage operation failed", 500); }
   }
-  receivePeer(value: unknown, attemptId: unknown, peerId: string): InsertResult { return this.insertEnvelope(value, attemptId, undefined, `peer:${peerId}`, peerId); }
+
+  sendGroup(value: unknown, groupIdValue: unknown, clientIdValue: unknown, commandIdValue: unknown): SendResult {
+    requireDirectEnvelope(value);
+    const groupId = stringValue(groupIdValue, "groupId", 256);
+    const clientId = stringValue(clientIdValue, "clientId");
+    const commandId = stringValue(commandIdValue, "commandId");
+    const hash = deriveEventId({ groupId, payload: sendPayloadHash(value) });
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const previous = this.db.prepare("SELECT event_id, payload_hash FROM commands WHERE client_id = ? AND command_id = ?").get(clientId, commandId);
+      if (previous) {
+        if (previous.payload_hash !== hash || typeof previous.event_id !== "string") {
+          throw new StoreError("COMMAND_CONFLICT", "command id is already bound to another payload", 409);
+        }
+        const eventId = previous.event_id;
+        const item = this.getItem(eventId);
+        const delivery = this.outboxStatus(eventId) === "confirmed" ? "confirmed" : "queued";
+        this.commit();
+        return { eventId, item, delivery, duplicate: true };
+      }
+      const roster = this.groups.pairedRoster(groupId, this.nodeId);
+      const peerId = this.peer(roster.remote.deviceId).peerId;
+      const { id: _id, ...payload } = asEnvelope(value, true);
+      const unsigned = asEnvelope({ audience: groupId, ...payload, group: roster.scope });
+      requireHumanPost(unsigned, roster.local.principalId, groupId, this.clock());
+      const groupSignature = this.groups.signPost(unsigned.id, roster.scope, this.nodeId);
+      const { id: _unsignedId, ...post } = unsigned;
+      const envelope = asEnvelope({ ...post, groupSignature });
+      requireOutboundBudget(envelope);
+      const frame = encodePeerFrame(createPeerDelivery(envelope, this.nodeId));
+      if (Buffer.byteLength(frame, "utf8") > PEER_MESSAGE_BYTES) {
+        throw new StoreError("PAYLOAD_TOO_LARGE", "group post exceeds the peer frame limit", 413);
+      }
+      const pending = this.db.prepare("SELECT COUNT(*) AS count FROM outbox WHERE status IN ('queued', 'retry_wait', 'sending')").get();
+      if (Number(pending?.count) >= MAX_PENDING_GROUP_OUTBOX && this.outboxStatus(envelope.id) === null) {
+        throw new StoreError("GROUP_QUEUE_FULL", "node has reached the pending delivery budget for group sends", 429);
+      }
+      const result = this.insertEnvelopeTx(envelope, undefined, commandId, clientId, undefined, false, hash);
+      this.enqueue(result.eventId, peerId);
+      const delivery = this.outboxStatus(result.eventId) === "confirmed" ? "confirmed" : "queued";
+      this.commit();
+      return { eventId: result.eventId, item: this.getItem(result.eventId), delivery, duplicate: result.duplicate };
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* keep original */ }
+      if (error instanceof StoreError) throw error;
+      throw new StoreError("STORAGE_ERROR", "storage operation failed", 500);
+    }
+  }
+
+  requireGroupOutbound(envelope: Envelope, peerId: string): void {
+    if (!hasGroupScope(envelope)) return;
+    this.groups.verifyPost(envelope, unsignedGroupDigest(envelope), this.nodeId);
+    this.groups.requireCurrent(envelope, this.nodeId, peerId, "outbound", this.clock());
+  }
+
+  receivePeer(value: unknown, attemptId: unknown, peerId: string): InsertResult {
+    return this.insert(value, attemptId, undefined, `peer:${peerId}`, peerId);
+  }
 
   sync(token?: string, limit = MAX_BATCH): SyncResult {
     const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), MAX_BATCH); const epoch = this.logEpoch;
@@ -441,7 +520,7 @@ export class NodeStore {
   }
   nextOutbox(): PendingOutbox | null {
     const row = asRow(this.db.prepare("SELECT event_id, peer_id, status, attempts, next_attempt_at, last_error FROM outbox WHERE status IN ('queued', 'retry_wait') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at LIMIT 1").get(now()));
-    if (!row) return null; const peer = this.peer(String(row.peer_id)); const item: OutboxItem = { eventId: String(row.event_id), peerId: String(row.peer_id), status: String(row.status) as OutboxItem["status"], attempts: Number(row.attempts), nextAttemptAt: row.next_attempt_at === null ? null : String(row.next_attempt_at), ...(row.last_error ? { lastError: String(row.last_error) } : {}) }; return { item, envelope: this.getItem(item.eventId).envelope, peer };
+    if (!row) return null; const peer = this.peerMap.get(String(row.peer_id)) ?? null; const item: OutboxItem = { eventId: String(row.event_id), peerId: String(row.peer_id), status: String(row.status) as OutboxItem["status"], attempts: Number(row.attempts), nextAttemptAt: row.next_attempt_at === null ? null : String(row.next_attempt_at), ...(row.last_error ? { lastError: String(row.last_error) } : {}) }; return { item, envelope: this.getItem(item.eventId).envelope, peer };
   }
   markSending(eventId: string): OutboxItem {
     this.db.exec("BEGIN IMMEDIATE"); try { const row = asRow(this.db.prepare("SELECT attempts, peer_id FROM outbox WHERE event_id = ?").get(eventId)); if (!row) throw new StoreError("OUTBOX_NOT_FOUND", "outbox item was not found", 404); const attempts = Number(row.attempts) + 1; const timestamp = now(); this.db.prepare("UPDATE outbox SET status = 'sending', attempts = ?, updated_at = ?, last_error = NULL WHERE event_id = ?").run(attempts, timestamp, eventId); this.addChange(eventId, "outbox_sending"); this.commit(); return { eventId, peerId: String(row.peer_id), status: "sending", attempts, nextAttemptAt: null }; } catch (error) { try { this.db.exec("ROLLBACK"); } catch { /* keep original */ } if (error instanceof StoreError) throw error; throw new StoreError("STORAGE_ERROR", "storage operation failed", 500); }

@@ -34,7 +34,8 @@ const paired = [
   'docs/decisions/0009-deterministic-group-membership-reducer.md',
   'docs/decisions/0010-wss-live-session-and-recovery.md',
   'docs/decisions/0011-paired-certificate-lifecycle.md',
-  'docs/decisions/0012-local-agent-approval-policy.md'
+  'docs/decisions/0012-local-agent-approval-policy.md',
+  'docs/decisions/0013-paired-group-delivery.md'
 ];
 
 const missing = [];

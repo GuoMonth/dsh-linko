@@ -2,7 +2,7 @@
 
 English | [中文](0004-group-chat-and-e2ee.zh.md)
 
-Status: draft. Membership authority and encryption selection are explicit decision gates.
+The paired delivery prototype uses a designated membership authority. Group release and encryption still have separate decision gates.
 
 ## Count the actual participants
 
@@ -14,9 +14,9 @@ A local “reject the 501st join” check cannot enforce a hard cap under partit
 
 The simplest proposed model is one designated membership signer per group, with a signed version and parent hash. Concurrent proposals are queued or rejected against the current version. Validating clients reject an over-cap commit or a broken parent chain.
 
-This is decentralized between groups and nodes, with centralized membership writes inside one group. If the signer is offline, existing members can exchange messages but membership changes wait. Automatic election, multi-admin consensus, and failover are outside the initial profile. Authority transfer, device replacement, conflict quarantine, and backup recovery must be decided before group implementation.
+Membership writes are centralized within each group. If the signer is offline, existing members can exchange messages and membership changes wait. Authority transfer, backup recovery, automatic election, multi-admin consensus, and failover remain outside the paired prototype.
 
-A valid commit records authority and roster; activation additionally needs required keys. Missing parents remain pending, conflicting children stop membership-dependent operations. This proposal is not yet user-approved. Alternatives require either consensus/coordination or an explicitly weaker cap/availability contract.
+A valid commit records the authority and roster. Activation requires the provisioned device keys. Missing parents remain pending. Conflicting children stop membership-dependent operations.
 
 ## Delivery and receipts
 
@@ -27,6 +27,14 @@ Membership, post permission, authorship, Agent delegation, context access, and a
 Private read state stays local by default. Optional shared receipts use bounded event coverage per device and unicast to the author or a specified aggregator. Do not broadcast per-message, per-device read updates to every member. Notification grouping and unread state are separate from network receipts.
 
 Selected relays/mailboxes are a later availability extension. They need explicit quotas, topology, metadata disclosures, and retention. They cannot promise delivery without a reachable authorized copy.
+
+## Paired group delivery prototype
+
+Each installation provisions the same group ID, membership authority identity and Ed25519 public key, and Ed25519 public keys for participating device IDs. A device ID is the local node ID and its peer ID in the paired node's configuration. Groups start with an empty roster. Operators import signed commits on each node through loopback `POST /v1/groups/membership`. The signature input is the reducer's canonical unsigned UTF-8 bytes prefixed with `linko.group.membership.v1\0`, where `\0` is one NUL byte. The commit hash is `sha256:` followed by the lowercase hex SHA-256 of those same bytes. Signatures use unpadded base64url. `GET /v1/groups/membership?groupId=…` shows the local roster, head, pending count, and conflict evidence. The journal preserves arrival order across restarts.
+
+`POST /v1/groups/send` takes `groupId`, `envelope`, `clientId`, and `commandId`. A post requires two distinct active devices and a paired remote device. It is a human message with `inform` intent and no actions. The node adds the current membership head and sequence under `group` and signs the canonical unsigned envelope digest with its configured device key. The digest is the event ID before `groupSignature` is added. The signature input is `linko.group.post.v1\0` followed by that digest as UTF-8. The receiver checks the signature, authenticated peer, current membership of both devices, and the cited head. Missing or conflicting membership blocks new posts. An exact signed retry from the original peer can confirm a post already accepted before a membership change.
+
+The signed audience names the group. An optional expiry applies to new posts at enqueue, delivery, and receipt. The durable outbox sends one remote delivery using a WSS `group-post` frame or authenticated HTTPS `POST /v1/peer/group-posts`. The group send route admits new jobs while the node has fewer than 128 pending delivery jobs. The sender rechecks the current roster and head before starting a queued delivery. An already-started transfer can be refused by a recipient that has observed the change. Previously accepted posts remain local history. New members receive posts at the current head as it advances. Each node keeps read state locally.
 
 ## Encryption decision gate
 

@@ -71,6 +71,12 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 
 `pnpm node:peer-recovery-smoke` 运行 WSS 配置档，并覆盖接收进程提交前被暂停、从 REST 检查点续传和保留配对身份更换对端地址。
 
+## 配对群聊原型
+
+在本机 Linux Docker 守护进程和 OpenSSL 可用时，运行 `pnpm node:group-pair-smoke`。测试创建内部网桥、各节点独立的临时 SQLite 目录和临时密钥，通过 `docker exec` 使用回环 API，并在退出时清理容器和网络。测试覆盖 HTTPS 回退、Peer 断网、收件进程暂停、持久提交后崩溃丢回执，以及成员移除。
+
+手工配置时，先配对两台节点，再将 `LINKO_GROUPS_FILE` 指向权限为 `0600` 的 JSON 文件，其中包含 `groups` 数组。每项包含 `groupId`、由 `principalId`、`deviceId` 和 PEM `publicKey` 构成的 `authority`，以及从节点 ID 映射到 PEM 公钥的 `deviceKeys`。将 `LINKO_GROUP_SIGNING_KEY` 指向各节点自己的 Ed25519 私钥文件，权限同为 `0600`。在两端分别导入同一条签名成员提交，再通过回环群发接口发送。签名字节和 API 结构见规格。 [群聊规格](../../docs/specs/0004-group-chat-and-e2ee.zh.md#配对群聊投递原型)
+
 ## 本地能力授权
 
 在收件箱中核对确切请求，包括事件 ID、动作 ID、能力、Peer 范围和字节数。允许批准时，在仅所有者可读的 JSON 文件中添加授权，例如 `.linko/action-policy.json`。将示例中的事件 ID、Peer 和过期时间换成该请求对应的值。
