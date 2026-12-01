@@ -77,7 +77,13 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 
 运行 `pnpm node:group-fanout-smoke` 测试一发两收。测试暂停一个收件方，等待在线端确认，再重启发件节点，检查仅未确认的任务重试。使用 `GET /v1/outbox?eventId=…` 查看各收件方状态。旧 outbox 记录在启动时自动迁移并保留投递结果。
 
+运行 `pnpm node:group-catchup-smoke` 验证签名名单初始化与断线恢复。启用补取时，在群配置条目中设置 `membershipSourcePeerId`，值为已配对来源的节点 ID。来源的当前名单须包含本地设备。继续在来源节点导入签发者签名的提交。
+
 手工配置时，先让参与节点显式配对，每一对使用独立的 Bearer 密钥。将 `LINKO_GROUPS_FILE` 指向权限为 `0600` 的 JSON 文件，其中包含 `groups` 数组。每项包含 `groupId`、由 `principalId`、`deviceId` 和 PEM `publicKey` 构成的 `authority`，以及从节点 ID 映射到 PEM 公钥的 `deviceKeys`。将 `LINKO_GROUP_SIGNING_KEY` 指向各节点自己的 Ed25519 私钥文件，权限同为 `0600`。在两端分别导入同一条签名成员提交，再通过回环群发接口发送。签名字节和 API 结构见规格。 [群聊规格](../../docs/specs/0004-group-chat-and-e2ee.zh.md#配对群聊投递原型)
+
+## 可选的局域网发现
+
+将 `LINKO_DISCOVERY_INTERFACE` 设为本地非回环 IPv4 地址，或只拥有一个此类地址的接口名。TLS Peer 监听器须绑定该地址或 `0.0.0.0`。通过回环 `GET /v1/discovery` 查看非信任提示，继续使用证书和 Bearer 配置显式配对。`pnpm node:discovery-smoke` 在隔离的 Docker 网桥上检查组播提示和空 Peer 目录。
 
 ## 本地能力授权
 

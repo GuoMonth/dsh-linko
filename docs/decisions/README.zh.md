@@ -18,3 +18,5 @@
 - [0012 有范围 Agent 动作的本地审批策略](0012-local-agent-approval-policy.zh.md)
 - [0013 配对群聊投递](0013-paired-group-delivery.zh.md)
 - [0014 按收件方记录群聊投递](0014-per-recipient-outbox.zh.md)
+- [0015 签名成员提交补取](0015-signed-membership-catchup.zh.md)
+- [0016 局域网发现提示](0016-lan-discovery-hints.zh.md)

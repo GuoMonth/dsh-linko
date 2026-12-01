@@ -248,6 +248,9 @@ export class NodeStore {
       hasPeer: (peerId) => this.peerMap.has(peerId),
     };
     this.groups = new GroupMemberships(this.db, options.groupProfiles ?? [], options.groupSigningKey);
+    for (const { peerId } of this.groups.sources()) {
+      if (peerId === this.nodeId || !this.peerMap.has(peerId)) throw new TypeError("membership source must be a paired remote node");
+    }
     this.initializeOutbox();
   }
 

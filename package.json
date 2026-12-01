@@ -22,6 +22,8 @@
     "node:peer-recovery-smoke": "pnpm node:build && node packages/node/restart-recovery-smoke.mjs --wss",
     "node:group-pair-smoke": "pnpm node:build && node packages/node/group-delivery-smoke.mjs",
     "node:group-fanout-smoke": "pnpm node:build && node packages/node/group-delivery-smoke.mjs --fanout",
+    "node:group-catchup-smoke": "pnpm node:build && node packages/node/group-delivery-smoke.mjs --catchup",
+    "node:discovery-smoke": "pnpm node:build && node packages/node/group-delivery-smoke.mjs --discovery",
     "bridge:build": "tsc -p packages/bridge/tsconfig.json",
     "bridge:contract:smoke": "pnpm node:build && pnpm bridge:build && node packages/bridge/contract-smoke.mjs",
     "contract:smoke": "pnpm web:build && pnpm node:build && node packages/node/contract-smoke.mjs",
@@ -35,9 +37,11 @@
     "ledger:smoke": "vitest run packages/node/tests/ledger.spec.ts",
     "group:build": "tsc -p packages/group/tsconfig.json",
     "group:typecheck": "tsc -p packages/group/tsconfig.json --noEmit",
-    "group:smoke": "vitest run packages/group/tests/membership.spec.ts"
+    "group:smoke": "vitest run packages/group/tests/membership.spec.ts",
+    "group:mls-prototype": "cargo test --locked --manifest-path experiments/mls-offline/Cargo.toml"
   },
   "devDependencies": {
+    "@types/dns-packet": "5.6.5",
     "@types/node": "24.8.0",
     "@types/ws": "8.18.2",
     "oxlint": "1.81.0",

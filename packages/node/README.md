@@ -77,7 +77,13 @@ Run `pnpm node:group-pair-smoke` with a local Linux Docker daemon and OpenSSL. T
 
 Run `pnpm node:group-fanout-smoke` to test one sender and two recipients. It pauses one recipient, waits for the online recipient to confirm, restarts the sender, and checks that only the unconfirmed job retries. Use `GET /v1/outbox?eventId=…` to inspect each recipient's status. Existing outbox rows migrate on startup and retain their results.
 
+Run `pnpm node:group-catchup-smoke` to exercise signed bootstrap and resumption after a disconnect. To enable catch-up, set `membershipSourcePeerId` on the group entry to the node ID of a paired source whose current roster includes the local device. Continue importing authority-signed commits at that source.
+
 For manual setup, explicitly pair the participating nodes and use a distinct bearer secret for each pair. Set `LINKO_GROUPS_FILE` to a mode-`0600` JSON file with a `groups` array. An entry contains `groupId`, an `authority` object with `principalId`, `deviceId`, and PEM `publicKey`, and a `deviceKeys` object mapping node IDs to PEM public keys. Set `LINKO_GROUP_SIGNING_KEY` to each node's own mode-`0600` Ed25519 private key file. Import the same signed membership commit on each node, then send through the loopback group route. The protocol specifies the signed bytes and API shapes. [Group specification](../../docs/specs/0004-group-chat-and-e2ee.md#paired-group-delivery-prototype)
+
+## Optional LAN discovery
+
+Set `LINKO_DISCOVERY_INTERFACE` to a local non-loopback IPv4 address or the name of an interface with one such address. The TLS peer listener must listen on that address or on `0.0.0.0`. Read untrusted hints through loopback `GET /v1/discovery` and pair using the normal certificate and bearer configuration. `pnpm node:discovery-smoke` checks multicast hints and the empty peer directory on an isolated Docker bridge.
 
 ## Local capability grants
 

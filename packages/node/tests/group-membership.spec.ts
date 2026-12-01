@@ -191,3 +191,54 @@ test("migrates legacy delivery rows and retries only interrupted jobs", () => {
   expect(restarted.sync(checkpoint).events.map(({ eventId }) => eventId)).toEqual([group.eventId]);
   expect(restarted.sendGroup(message(), groupId, "test", "legacy-group")).toMatchObject({ eventId: group.eventId, duplicate: true });
 });
+
+test("paired catch-up accepts consecutive signed pages and blocks a verified fork", () => {
+  const source = start("device-a");
+  const follower = start("device-b");
+  const first = commit(1, null, commits);
+  source.groups.import(first);
+  const genesis = { groupId, sequence: 0, headHash: null };
+  const bootstrap = source.groups.serveCommits(genesis, source.nodeId, follower.nodeId);
+  follower.groups.applyPage(genesis, bootstrap);
+  expect(follower.groups.cursor(groupId)?.headHash).toBe(first.commitHash);
+  expect(() => source.groups.serveCommits(genesis, source.nodeId, "stranger")).toThrowError(
+    expect.objectContaining({ code: "GROUP_NOT_AVAILABLE" }),
+  );
+
+  const correct = commit(2, first.commitHash, [{ kind: "add", principalId: "person:c", deviceId: "device-c" }]);
+  const fork = commit(2, first.commitHash, [{ kind: "add", principalId: "person:d", deviceId: "stranger" }]);
+  source.groups.import(correct);
+  follower.groups.import(fork);
+  const cursor = { groupId, sequence: 2, headHash: fork.commitHash };
+  expect(() => follower.groups.applyPage(cursor, { commits: [{ ...correct, signature: "forged" }] })).toThrow("invalid-signature");
+  expect(follower.groups.cursor(groupId)).toEqual(cursor);
+  follower.groups.applyPage(cursor, source.groups.serveCommits(cursor, source.nodeId, follower.nodeId));
+  expect(follower.groups.cursor(groupId)).toBeNull();
+  expect(follower.groups.inspect(groupId).blocked?.sequence).toBe(2);
+
+  source.groups.import(commit(3, correct.commitHash, [{ kind: "remove", principalId: "person:b", deviceId: "device-b" }]));
+  expect(() => source.groups.serveCommits(genesis, source.nodeId, follower.nodeId)).toThrowError(
+    expect.objectContaining({ code: "GROUP_NOT_AVAILABLE" }),
+  );
+});
+
+test("membership history is returned in bounded contiguous pages", () => {
+  const source = start("device-a");
+  const follower = start("device-b");
+  let last = commit(1, null, commits);
+  source.groups.import(last);
+  for (let sequence = 2; sequence <= 10; sequence++) {
+    const kind = sequence % 2 === 0 ? "add" : "remove";
+    last = commit(sequence, last.commitHash, [{ kind, principalId: "person:c", deviceId: "device-c" }]);
+    source.groups.import(last);
+  }
+  const genesis = { groupId, sequence: 0, headHash: null };
+  const page = source.groups.serveCommits(genesis, source.nodeId, follower.nodeId);
+  expect(page.commits).toHaveLength(8);
+  follower.groups.applyPage(genesis, page);
+  const head = follower.groups.cursor(groupId);
+  if (!head) throw new Error("expected an accepted head");
+  expect(head.sequence).toBe(8);
+  follower.groups.applyPage(head, source.groups.serveCommits(head, source.nodeId, follower.nodeId));
+  expect(follower.groups.cursor(groupId)).toEqual({ groupId, sequence: 10, headHash: last.commitHash });
+});

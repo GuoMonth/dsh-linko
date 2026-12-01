@@ -9,6 +9,7 @@ import {
   parseMembershipCommit,
   type CommitVerifier,
   type GroupState,
+  type SignedMembershipCommit,
   type SignerIdentity,
 } from "@dsh-linko/group";
 import { MAX_ENVELOPE_BYTES, policyRecord, policyTimestamp } from "./agent-policy.js";
@@ -18,18 +19,28 @@ import type { Envelope } from "./types.js";
 const membershipDomain = Buffer.from("linko.group.membership.v1\0");
 const postDomain = "linko.group.post.v1\0";
 const sha256Id = /^sha256:[a-f0-9]{64}$/;
+const MEMBERSHIP_PAGE_SIZE = 8;
+export const MEMBERSHIP_PAGE_BYTES = MEMBERSHIP_PAGE_SIZE * DEFAULT_MAX_COMMIT_BYTES + 1024;
 
 export interface GroupProfile {
   readonly groupId: string;
   readonly authority: SignerIdentity;
   readonly authorityKey: KeyObject;
   readonly deviceKeys: ReadonlyMap<string, KeyObject>;
+  readonly membershipSourcePeerId?: string;
 }
 
 interface Membership {
   state: GroupState;
   readonly verifyCommit: CommitVerifier;
   readonly deviceKeys: ReadonlyMap<string, KeyObject>;
+  readonly sourcePeerId?: string;
+}
+
+export interface MembershipCursor {
+  groupId: string;
+  sequence: number;
+  headHash: string | null;
 }
 
 interface GroupScope {
@@ -75,6 +86,8 @@ export function readGroupProfiles(path: string): GroupProfile[] {
       throw new TypeError("group profile requires a groupId and authority identity");
     }
     const authorityKey = publicKey(authority.publicKey);
+    const source = value.membershipSourcePeerId;
+    if (source !== undefined && !identifier(source)) throw new TypeError("invalid membershipSourcePeerId");
     const devices = policyRecord(value.deviceKeys);
     if (!devices || Object.keys(devices).length > MAX_ACTIVE_PRINCIPALS) throw new TypeError("invalid group deviceKeys");
     const deviceKeys = new Map<string, KeyObject>();
@@ -92,6 +105,7 @@ export function readGroupProfiles(path: string): GroupProfile[] {
       authority: { principalId: authority.principalId, deviceId: authority.deviceId },
       authorityKey,
       deviceKeys,
+      ...(source === undefined ? {} : { membershipSourcePeerId: source }),
     };
   });
 }
@@ -123,6 +137,17 @@ function scopeOf(envelope: Envelope): GroupScope {
     throw new StoreError("GROUP_SCOPE_INVALID", "group post must name a signed membership head");
   }
   return { groupId: scope.groupId, sequence: scope.sequence, headHash: scope.headHash };
+}
+
+function parseMembershipCursor(value: unknown): MembershipCursor {
+  const input = policyRecord(value);
+  const sequence = input?.sequence;
+  const headHash = input?.headHash;
+  if (!identifier(input?.groupId) || typeof sequence !== "number" || !Number.isSafeInteger(sequence) || sequence < 0
+      || (sequence === 0 ? headHash !== null : typeof headHash !== "string" || !sha256Id.test(headHash))) {
+    throw new StoreError("GROUP_CURSOR_INVALID", "membership cursor needs a group, sequence, and matching hash");
+  }
+  return { groupId: input.groupId, sequence, headHash: typeof headHash === "string" ? headHash : null };
 }
 
 export function hasGroupScope(envelope: Record<string, unknown>): boolean {
@@ -197,7 +222,8 @@ export class GroupMemberships {
       if (result.reason === "invalid-signature") throw new TypeError("invalid stored group commit signature");
       state = result.state;
     }
-    this.groups.set(profile.groupId, { state, verifyCommit, deviceKeys: profile.deviceKeys });
+    const sourcePeerId = profile.membershipSourcePeerId;
+    this.groups.set(profile.groupId, { state, verifyCommit, deviceKeys: profile.deviceKeys, ...(sourcePeerId === undefined ? {} : { sourcePeerId }) });
   }
 
   private require(groupId: unknown): Membership {
@@ -208,6 +234,61 @@ export class GroupMemberships {
 
   inspect(groupId: unknown): ReturnType<typeof view> {
     return view(this.require(groupId).state);
+  }
+
+  sources(): Array<{ groupId: string; peerId: string }> {
+    const sources: Array<{ groupId: string; peerId: string }> = [];
+    for (const [groupId, { sourcePeerId }] of this.groups) {
+      if (sourcePeerId !== undefined) sources.push({ groupId, peerId: sourcePeerId });
+    }
+    return sources;
+  }
+
+  cursor(groupId: string): MembershipCursor | null {
+    const { state } = this.require(groupId);
+    return state.blocked ? null : { groupId, sequence: state.sequence, headHash: state.headHash };
+  }
+
+  serveCommits(value: unknown, localNodeId: string, peerId: string): { commits: readonly SignedMembershipCommit[] } {
+    const { groupId, sequence, headHash } = parseMembershipCursor(value);
+    const group = this.groups.get(groupId);
+    if (!group || ![localNodeId, peerId].every((deviceId) =>
+      group.deviceKeys.has(deviceId) && group.state.members.filter((member) => member.deviceId === deviceId).length === 1)) {
+      throw new StoreError("GROUP_NOT_AVAILABLE", "group history is unavailable to this peer", 404);
+    }
+    const { state } = group;
+    if (state.blocked) throw new StoreError("GROUP_MEMBERSHIP_BLOCKED", "group history is blocked by conflict", 409);
+    const anchor = state.accepted[sequence - 1]?.commit;
+    const commits = anchor && anchor.commitHash !== headHash ? [anchor]
+      : state.accepted.slice(sequence, sequence + MEMBERSHIP_PAGE_SIZE).map(({ commit }) => commit);
+    return { commits };
+  }
+
+  applyPage(requested: MembershipCursor, value: unknown): void {
+    const current = this.cursor(requested.groupId);
+    if (!current || current.sequence !== requested.sequence || current.headHash !== requested.headHash) return;
+    const items: unknown = policyRecord(value)?.commits;
+    if (!Array.isArray(items) || items.length > MEMBERSHIP_PAGE_SIZE) throw new Error("invalid membership page");
+    const entries: unknown[] = items;
+    const commits = entries.map(parseMembershipCommit);
+    let sequence = requested.sequence;
+    let headHash = requested.headHash;
+    for (const commit of commits) {
+      if (!commit || commit.groupId !== requested.groupId) throw new Error("invalid group membership commit");
+      const conflictingAnchor = commits.length === 1 && commit.sequence === sequence && commit.commitHash !== headHash;
+      if (!conflictingAnchor && (commit.sequence !== sequence + 1 || commit.parentHash !== headHash)) {
+        throw new Error("membership page does not extend the requested head");
+      }
+      sequence = commit.sequence;
+      headHash = commit.commitHash;
+    }
+    for (const commit of commits) {
+      const outcome = this.import(commit);
+      if (outcome.blocked) return;
+      if (outcome.kind !== "applied" && outcome.kind !== "duplicate") {
+        throw new Error("membership page commit rejected: " + (outcome.reason ?? outcome.kind));
+      }
+    }
   }
 
   import(value: unknown): ReturnType<typeof view> & Pick<ReturnType<typeof applyCommit>, "kind" | "reason" | "commitHash" | "advanced"> {

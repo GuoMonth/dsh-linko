@@ -11,6 +11,8 @@ import type { Envelope, PeerConfig } from "./types.js";
 export const PEER_MESSAGE_BYTES = 1024 * 1024;
 export const DIRECT_DELIVERY_PATH = "/v1/peer/events";
 export const GROUP_DELIVERY_PATH = "/v1/peer/group-posts";
+export const GROUP_COMMITS_PATH = "/v1/peer/group-commits";
+type PeerJsonPath = typeof DIRECT_DELIVERY_PATH | typeof GROUP_DELIVERY_PATH | typeof GROUP_COMMITS_PATH;
 const TLS_TIMEOUT_MS = 2500;
 const HTTPS_TIMEOUT_MS = 4000;
 
@@ -37,7 +39,7 @@ export function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-export async function readJsonBody(message: IncomingMessage): Promise<unknown> {
+export async function readJsonBody(message: IncomingMessage, limitBytes = PEER_MESSAGE_BYTES): Promise<unknown> {
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of message) {
@@ -47,8 +49,8 @@ export async function readJsonBody(message: IncomingMessage): Promise<unknown> {
     }
     const buffer = typeof input === "string" ? Buffer.from(input) : input;
     bytes += buffer.length;
-    if (bytes > PEER_MESSAGE_BYTES) {
-      throw new StoreError("PAYLOAD_TOO_LARGE", `HTTP body exceeds ${PEER_MESSAGE_BYTES} bytes`, 413);
+    if (bytes > limitBytes) {
+      throw new StoreError("PAYLOAD_TOO_LARGE", `HTTP body exceeds ${limitBytes} bytes`, 413);
     }
     chunks.push(buffer);
   }
@@ -130,11 +132,10 @@ export class PinnedPeerAgent extends Agent {
   }
 }
 
-export async function deliverOverHttps(peer: PeerConfig, delivery: PeerDelivery, signal: AbortSignal): Promise<void> {
+export async function postPairedJson(peer: PeerConfig, path: PeerJsonPath, body: unknown, signal: AbortSignal, replyBytes?: number): Promise<unknown> {
   const agent = new PinnedPeerAgent(peer);
   try {
-    await new Promise<void>((resolve, reject) => {
-      const path = hasGroupScope(delivery.envelope) ? GROUP_DELIVERY_PATH : DIRECT_DELIVERY_PATH;
+    return await new Promise<unknown>((resolve, reject) => {
       const outgoing = request(new URL(path, peer.endpoint), {
         agent,
         method: "POST",
@@ -147,15 +148,18 @@ export async function deliverOverHttps(peer: PeerConfig, delivery: PeerDelivery,
           reject(new Error(`peer returned ${status}`));
           return;
         }
-        readJsonBody(response).then((value) => {
-          const receipt = record(value);
-          if (receipt?.delivery !== "confirmed" || receipt.eventId !== delivery.envelope.id) {
-            reject(new Error("peer HTTPS receipt does not confirm the sent event"));
-          } else resolve();
-        }, reject);
+        readJsonBody(response, replyBytes).then(resolve, reject);
       });
       outgoing.once("error", reject);
-      outgoing.end(JSON.stringify(delivery));
+      outgoing.end(JSON.stringify(body));
     });
   } finally { agent.destroy(); }
+}
+
+export async function deliverOverHttps(peer: PeerConfig, delivery: PeerDelivery, signal: AbortSignal): Promise<void> {
+  const path = hasGroupScope(delivery.envelope) ? GROUP_DELIVERY_PATH : DIRECT_DELIVERY_PATH;
+  const receipt = record(await postPairedJson(peer, path, delivery, signal));
+  if (receipt?.delivery !== "confirmed" || receipt.eventId !== delivery.envelope.id) {
+    throw new Error("peer HTTPS receipt does not confirm the sent event");
+  }
 }

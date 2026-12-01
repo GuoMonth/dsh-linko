@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,13 +10,15 @@ import { fileURLToPath } from "node:url";
 import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
 
 const fanout = process.argv.includes("--fanout");
+const catchup = process.argv.includes("--catchup");
+const discovery = process.argv.includes("--discovery");
 const work = mkdtempSync(join(tmpdir(), "linko-group-delivery-"));
 const lab = "linko-group-" + randomBytes(6).toString("hex");
 const image = process.env.LINKO_TEST_NODE_IMAGE ?? "node:24.22.3-bookworm-slim";
 const a = { name: lab + "-a", id: "device-a", principal: "person:a" };
 const b = { name: lab + "-b", id: "device-b", principal: "person:b" };
 const c = { name: lab + "-c", id: "device-c", principal: "person:c" };
-const devices = fanout ? [a, b, c] : [a, b];
+const devices = fanout || catchup ? [a, b, c] : [a, b];
 const groupId = fanout ? "group:fanout-fixture" : "group:pair-fixture";
 const membershipPath = "/v1/groups/membership";
 const inspectionPath = membershipPath + "?groupId=" + encodeURIComponent(groupId);
@@ -59,6 +62,12 @@ function stageApplication() {
   cpSync(dirname(fileURLToPath(import.meta.resolve("ws/package.json"))), join(modules, "ws"), { recursive: true });
   cpSync(join(group, "dist"), join(groupModule, "dist"), { recursive: true });
   cpSync(join(group, "package.json"), join(groupModule, "package.json"));
+  if (discovery) {
+    const dnsEntry = fileURLToPath(import.meta.resolve("dns-packet"));
+    cpSync(dirname(dnsEntry), join(modules, "dns-packet"), { recursive: true });
+    const codecEntry = createRequire(dnsEntry).resolve("@leichtgewicht/ip-codec");
+    cpSync(dirname(codecEntry), join(modules, "@leichtgewicht/ip-codec"), { recursive: true });
+  }
   return app;
 }
 
@@ -84,7 +93,8 @@ function runDevice(device, peers, app, groups, peerWss = true) {
     "-e", "LINKO_DB=/data/node.sqlite", "-e", "LINKO_NODE_ID=" + device.id,
     "-e", "LINKO_PEERS_FILE=/data/peers.json", "-e", "LINKO_GROUPS_FILE=/data/groups.json",
     "-e", "LINKO_GROUP_SIGNING_KEY=/data/device.key", "-e", "LINKO_TLS_KEY=/data/tls.key",
-    "-e", "LINKO_TLS_CERT=/data/tls.crt", "-e", "LINKO_TEST_PEER_ACK_DELAY_MS=" + (fanout ? 0 : 2500), "-e", "LINKO_PEER_WSS=" + Number(peerWss),
+    "-e", "LINKO_TLS_CERT=/data/tls.crt", "-e", "LINKO_TEST_PEER_ACK_DELAY_MS=" + (fanout || catchup ? 0 : 2500),
+    "-e", "LINKO_PEER_WSS=" + Number(peerWss), ...(discovery ? ["-e", "LINKO_DISCOVERY_INTERFACE=eth0"] : []),
     image, "node", "/app/dist/cli.js");
   containers.add(device);
   docker("start", device.name);
@@ -271,6 +281,52 @@ async function testFanout() {
   console.log("Sender restart retried only the unconfirmed recipient and both inboxes kept one copy of the same event");
 }
 
+async function testCatchup(membership) {
+  for (const device of [b, c]) {
+    await waitFor("signed bootstrap at " + device.id, () => request(device, inspectionPath).headHash === membership.commitHash);
+  }
+  docker("network", "disconnect", lab, b.name);
+  const removed = signedCommit(2, membership.commitHash, [{ kind: "remove", principalId: c.principal, deviceId: c.id }]);
+  const restored = signedCommit(3, removed.commitHash, [{ kind: "add", principalId: c.principal, deviceId: c.id }]);
+  request(a, membershipPath, removed);
+  request(a, membershipPath, restored);
+  assert.equal(request(b, inspectionPath).headHash, membership.commitHash);
+  docker("network", "connect", lab, b.name);
+  for (const device of [b, c]) {
+    await waitFor("missing signed commits at " + device.id, () => request(device, inspectionPath).headHash === restored.commitHash);
+  }
+  docker("kill", "--signal", "KILL", b.name);
+  docker("start", b.name);
+  await waitFor("durable caught-up head", () => request(b, inspectionPath).headHash === restored.commitHash);
+
+  const sent = post(a, "after-member-catchup");
+  for (const device of [b, c]) {
+    await confirmed(a, sent.eventId, device.id);
+    assert.equal(inbox(device, sent.eventId).length, 1);
+  }
+  console.log("Three nodes bootstrapped signed membership, recovered two missing commits after a network cut, and delivered at the restored head");
+}
+
+async function testDiscovery() {
+  const addresses = [a, b].map((device) => docker("inspect", "--format",
+    "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", device.name));
+  for (const [index, device] of [a, b].entries()) {
+    const endpoint = "https://" + addresses[1 - index] + ":8788";
+    const discovered = await waitFor("multicast hint at " + device.id, () => {
+      const result = request(device, "/v1/discovery");
+      return result.active && result.hints.find((hint) => hint.endpoint === endpoint);
+    });
+    assert.equal(discovered.version, "1");
+    assert.ok(discovered.expiresAt > Date.now());
+    assert.deepEqual(request(device, "/v1/peers").peers, []);
+    const forgedSend = request(device, "/v1/send", {
+      peerId: endpoint, clientId: "discovery", commandId: "still-unpaired", envelope: {},
+    }, 404);
+    assert.equal(forgedSend.error.code, "PEER_NOT_FOUND");
+  }
+  console.log("Two containers exchanged live mDNS hints and retained empty peer directories");
+}
+
 try {
   const app = stageApplication();
   for (const device of devices) prepareDevice(device);
@@ -281,17 +337,29 @@ try {
   }];
   docker("network", "create", "--internal", lab);
   hasNetwork = true;
-  for (const device of devices) runDevice(device, devices.filter((peer) => peer !== device), app, groups);
+  for (const device of devices) {
+    const peers = discovery ? [] : devices.filter((peer) => peer !== device);
+    const profiles = catchup && device !== a
+      ? groups.map((group) => ({ ...group, membershipSourcePeerId: a.id }))
+      : groups;
+    runDevice(device, peers, app, discovery ? [] : profiles);
+  }
   for (const device of devices) await waitFor(device.id + " startup", () => request(device, "/v1/health").nodeId === device.id);
 
-  const membership = signedCommit(1, null, devices.map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id })));
-  assert.equal(request(a, membershipPath, { ...membership, signature: "forged" }, 409).reason, "invalid-signature");
-  assert.equal(post(a, "missing-roster", 409).error.code, "GROUP_HEAD_REQUIRED");
-  for (const device of devices) assert.equal(request(device, membershipPath, membership).headHash, membership.commitHash);
-  assert.equal(post(a, "wrong-author", 403, b.principal).error.code, "GROUP_POST_INVALID");
+  if (discovery) {
+    await testDiscovery();
+  } else {
+    assert.deepEqual(request(a, "/v1/discovery"), { active: false, hints: [] });
+    const membership = signedCommit(1, null, devices.map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id })));
+    assert.equal(request(a, membershipPath, { ...membership, signature: "forged" }, 409).reason, "invalid-signature");
+    assert.equal(post(a, "missing-roster", 409).error.code, "GROUP_HEAD_REQUIRED");
+    for (const device of catchup ? [a] : devices) assert.equal(request(device, membershipPath, membership).headHash, membership.commitHash);
+    assert.equal(post(a, "wrong-author", 403, b.principal).error.code, "GROUP_POST_INVALID");
 
-  if (fanout) await testFanout();
-  else await testPair(app, groups, membership);
+    if (catchup) await testCatchup(membership);
+    else if (fanout) await testFanout();
+    else await testPair(app, groups, membership);
+  }
 } catch (error) {
   for (const device of containers) {
     try { console.error(docker("logs", device.name)); } catch { /* Preserve the original failure. */ }

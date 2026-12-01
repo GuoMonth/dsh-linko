@@ -38,6 +38,10 @@ jobs:
         run: pnpm node:group-pair-smoke
       - if: matrix.node == '24.22.3'
         run: pnpm node:group-fanout-smoke
+      - if: matrix.node == '24.22.3'
+        run: pnpm node:group-catchup-smoke
+      - if: matrix.node == '24.22.3'
+        run: pnpm node:discovery-smoke
       - run: pnpm bridge:contract:smoke
       - run: pnpm web:smoke
       - run: pnpm web:live-smoke
