@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import net from "node:net";
 
 const root = join(import.meta.dirname, "..", "..");
+const wss = process.argv.includes("--wss");
 const work = mkdtempSync(join(tmpdir(), "linko-recovery-"));
 const certDir = join(work, "cert");
 mkdirSync(certDir);
@@ -26,11 +27,11 @@ const event = {
   createdAt: new Date().toISOString(),
 };
 
-function freePort() {
+function freePort(host = "127.0.0.1") {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(0, host, () => {
       const address = server.address();
       server.close(() => resolve(address.port));
     });
@@ -98,8 +99,8 @@ try {
   const peerA = { peerId: "node-a", label: "Node A", endpoint: "https://127.0.0.1:1", certSha256, bearerSecret: secret };
   writePeers(aPeers, peerB);
   writePeers(bPeers, peerA);
-  const aEnv = { LINKO_DB: aDb, LINKO_NODE_ID: "node-a", LINKO_PORT: String(aPort), LINKO_PEERS_FILE: aPeers };
-  const bEnv = { LINKO_DB: bDb, LINKO_NODE_ID: "node-b", LINKO_PORT: String(bPort), LINKO_PEER_PORT: String(bPeerPort), LINKO_PEERS_FILE: bPeers, LINKO_TLS_KEY: keyPath, LINKO_TLS_CERT: certPath, LINKO_TEST_PEER_ACK_DELAY_MS: "1000" };
+  const aEnv = { LINKO_DB: aDb, LINKO_NODE_ID: "node-a", LINKO_PORT: String(aPort), LINKO_PEERS_FILE: aPeers, LINKO_PEER_WSS: wss ? "1" : "0" };
+  const bEnv = { LINKO_DB: bDb, LINKO_NODE_ID: "node-b", LINKO_PORT: String(bPort), LINKO_PEER_PORT: String(bPeerPort), LINKO_PEER_HOST: "127.0.0.1", LINKO_PEERS_FILE: bPeers, LINKO_TLS_KEY: keyPath, LINKO_TLS_CERT: certPath, LINKO_TEST_PEER_ACK_DELAY_MS: "1000", LINKO_PEER_WSS: wss ? "1" : "0" };
   nodeB = startNode(bEnv);
   nodeA = startNode(aEnv);
   const baseA = `http://127.0.0.1:${aPort}`;
@@ -139,7 +140,59 @@ try {
   const convergenceA = await request(baseA, "/v1/sync");
   const convergenceB = await request(baseB, "/v1/sync");
   assert.deepEqual(convergenceA.events.map((item) => item.eventId), convergenceB.events.map((item) => item.eventId));
-  console.log("Node recovery smoke passed: forced exit -> outbox retry, durable cursor, and two-node convergence");
+
+  if (wss) {
+    async function send(nonce) {
+      return request(baseA, "/v1/send", {
+        method: "POST",
+        body: JSON.stringify({ peerId: "node-b", envelope: { ...event, nonce }, clientId: "fixture", commandId: nonce }),
+      });
+    }
+    async function outboxItem(eventId) {
+      return (await request(baseA, "/v1/outbox")).items.find((candidate) => candidate.eventId === eventId);
+    }
+    const warmup = await send("reconnected");
+    await waitFor(async () => (await outboxItem(warmup.eventId))?.status === "confirmed", "delivery on the reopened connection");
+    const checkpoint = await request(baseB, `/v1/sync?cursor=${encodeURIComponent(afterRestart.nextCursor)}`);
+    assert.deepEqual(checkpoint.events.map((item) => item.eventId), [warmup.eventId]);
+
+    // Pause the receiver before the next write, then kill it mid-attempt.
+    // Linux CI uses a real stopped process; other platforms stop before sending.
+    if (process.platform === "win32") {
+      stopHard(nodeB);
+      await exited(nodeB);
+    } else {
+      process.kill(nodeB.pid, "SIGSTOP");
+    }
+    const second = await send("before-receive");
+    await waitFor(async () => {
+      const item = await outboxItem(second.eventId);
+      return item?.status === "sending" || item?.status === "retry_wait";
+    }, "delivery started before receiver commit");
+    stopHard(nodeB);
+    await exited(nodeB);
+    nodeB = startNode(bEnv);
+    await waitFor(async () => (await outboxItem(second.eventId))?.status === "confirmed", "delivery after receiver crash");
+    const catchup = await request(baseB, `/v1/sync?cursor=${encodeURIComponent(checkpoint.nextCursor)}`);
+    assert.deepEqual(catchup.events.map((item) => item.eventId), [second.eventId]);
+    assert.equal((await request(baseB, "/v1/inbox")).events.length, 3);
+
+    stopHard(nodeA);
+    stopHard(nodeB);
+    await Promise.all([exited(nodeA), exited(nodeB)]);
+    const movedHost = process.platform === "linux" ? "127.0.0.2" : "127.0.0.1";
+    const movedPort = await freePort(movedHost);
+    writePeers(aPeers, { ...peerB, endpoint: `https://${movedHost}:${movedPort}` });
+    nodeB = startNode({ ...bEnv, LINKO_PEER_HOST: movedHost, LINKO_PEER_PORT: String(movedPort) });
+    nodeA = startNode(aEnv);
+    await waitFor(async () => (await request(baseA, "/v1/health")).nodeId === "node-a", "sender with updated endpoint");
+    const moved = await send("moved-endpoint");
+    await waitFor(async () => (await outboxItem(moved.eventId))?.status === "confirmed", "delivery to the changed endpoint");
+    const movedCatchup = await request(baseB, `/v1/sync?cursor=${encodeURIComponent(catchup.nextCursor)}`);
+    assert.deepEqual(movedCatchup.events.map((item) => item.eventId), [moved.eventId]);
+    assert.equal(movedCatchup.events[0].originPeerId, "node-a");
+  }
+  console.log(`Node ${wss ? "WSS" : "HTTPS"} recovery smoke passed: forced exit, outbox retry, durable cursor, and convergence`);
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   if (nodeA?.debugOutput) console.error(nodeA.debugOutput());

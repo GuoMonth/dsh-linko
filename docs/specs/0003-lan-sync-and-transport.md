@@ -6,7 +6,7 @@ Status: draft; the 2026 transport direction is recorded in [ADR 0010](../decisio
 
 ## Baseline
 
-One local node owns one SQLite database. DSH, the human inbox, and CLI adapters use the authenticated local API. Peer recovery uses HTTPS over TCP; the approved WSS session is intended for online envelopes and receipts, but is not yet implemented. REST cursor sync and the SQLite/outbox remain canonical recovery. Long polling uses the same bounded sync API. The local UI does not discover or connect to every remote peer.
+One local node owns one SQLite database. DSH, the human inbox, and CLI adapters use the loopback API with Host and Origin checks. Paired nodes use WSS for live delivery and authenticated HTTPS for outbox recovery. Local clients recover inbox projections from the bounded REST cursor API. Long polling uses the same bounded sync API.
 
 Working unicast IP reachability and permitted ports are prerequisites. No Linko-specific switch/router feature is required. Manual pairing repairs discovery failure, not firewalls, VLAN ACLs, or Wi-Fi client isolation. WebTransport and QUIC are deferred experiments until a measured bottleneck and bounded fallback test exist.
 
@@ -32,26 +32,29 @@ These are conceptual endpoints, not a frozen wire format. The local admin profil
 
 The MVP wire shape returns each `events[]` item as the envelope fields plus `eventId`, `cursor`, and a sibling `facts` object. The facts object is a projection; it is not part of the immutable envelope. `POST /v1/receipts` accepts `{ eventId, deviceId?, state, actionId? }`, where `state` is `presented`, `read`, `acknowledged`, `approved`, or `rejected`. Approval and rejection are terminal decisions in this milestone; no receipt starts execution. A real node response must pass through the web parser in the cross-package contract fixture.
 
-The paired delivery profile adds three small surfaces:
+The paired delivery profile adds these surfaces.
 
 ```text
 GET  /v1/peers
 POST /v1/send                 { peerId, envelope, clientId, commandId }
 GET  /v1/outbox
 POST /v1/peer/events          (HTTPS peer listener only)
+GET  /v1/peer/live            (WSS upgrade on the peer listener only)
 ```
 
 `/v1/send` commits the local envelope and its outbox row together. A retry uses the same `clientId` and `commandId`; the receiver stores the same event identity at least once and returns a duplicate response when appropriate. The sender has a finite retry budget and exposes `abandoned` rather than retrying forever; a new explicit command can requeue the same event. The peer listener has no local-admin routes, requires the configured bearer secret, and checks the configured certificate pin on outbound connections. The local admin listener stays on loopback. A peer directory exposes labels only, never secrets.
 
 Expired tokens or changed log epochs trigger an explicit bounded snapshot-plus-delta recovery. An incompatible protocol version produces a version error; a snapshot cannot fix protocol incompatibility. Missing dependencies remain bounded pending work. See [state and storage](0005-state-and-storage.md).
 
-The initial handshake has a closed vocabulary: protocol/schema versions, peer identity proof, log epoch, endpoint hints, maximum frame/batch/object sizes, and optional group/encryption profile IDs. WSS live sessions must preserve these authorization and size boundaries. Unsupported required versions or encryption suites fail explicitly. WSS loss or unavailability falls back to REST cursor recovery; required encryption never falls back to plaintext.
-
 ## WSS live session
 
-The approved WSS channel carries online envelopes and receipts after authenticated session setup. It does not own durable truth or advance a recovery cursor: SQLite, the outbox, and REST cursor sync remain canonical. Lost acknowledgements, duplicated live/recovered events, and reconnects use the same event identity and deduplication rules. The current node does not implement this session yet; do not describe this specification as shipped behavior.
+The peer HTTPS origin also serves WSS at `/v1/peer/live`. The sender validates the configured SHA-256 pin and certificate validity before the upgrade sends the bearer credential. The receiver authorizes the bearer against a configured peer and requires the `linko.peer.v1` subprotocol. Each sending direction authenticates the destination separately. The inbound socket accepts envelopes from that peer and returns receipts for those envelopes.
 
-Require ping/pong or equivalent liveness, idle timeout, frame and queue caps, bounded in-flight requests, graceful close, and exponential reconnect backoff with jitter. Reserve capacity for control traffic so object fetches cannot starve recovery.
+The sender sends a UTF-8 JSON message `{ type: "envelope", envelope, attemptId }` with the same content-derived envelope ID and attempt ID that it uses with HTTPS. Once the shared receive transaction has committed, the receiver returns `{ type: "receipt", eventId, attemptId, duplicate }`. The sender confirms the outbox item only when both identities match. Read markers and action decisions stay local. A live receipt cannot advance a REST checkpoint.
+
+Each node admits up to 16 inbound and 16 outbound sessions, with one session per configured peer in each direction. Each session allows one envelope awaiting a receipt, up to 1 MiB of message or queued payload, and 64 incoming messages or ping/pong frames in a one-second window. The heartbeat sends a ping every 3 seconds and closes the session at the next tick if no pong arrives. Idle sessions expire after 30 seconds without delivery activity.
+
+A live delivery has a 4-second receipt deadline. If the connection or receipt fails, the same outbox attempt can retry the event once over pinned HTTPS. A failed live connection backs off per peer using jitter over half to all of a cap that doubles from 500 ms to 30 seconds. Durable outbox retries retain their existing budget. Recipient clients resume `GET /v1/sync` from their last durably saved local cursor. The peer listener authorizes delivery; local cursor and administration routes stay on loopback.
 
 ## Delivery and availability
 

@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-This package runs one durable Linko node with a SQLite database. The local HTTP API is loopback-only. Paired nodes use a separate HTTPS listener with a pinned certificate and a per-peer bearer secret; TLS protects transport but does not provide end-to-end encryption.
+This package runs one durable Linko node with a SQLite database. The local HTTP API is loopback-only. Paired nodes use a separate TLS listener for WSS delivery and HTTPS retries, with a pinned certificate and a per-peer bearer secret.
 
 ## Run one node
 
@@ -17,7 +17,7 @@ The local API listens on `127.0.0.1:8787` by default. Set `LINKO_PORT`, `LINKO_D
 
 ## Local live hints
 
-The local node exposes `ws://127.0.0.1:8787/v1/live` by default. A client must connect from an allowed Origin, send `{ "type": "hello", "protocolVersion": "v1" }`, and wait for `ready`. The node then sends small `hint` messages when local state may have changed. Hints contain no message body, do not own a queue or cursor, and can be lost or duplicated; clients recover through `GET /v1/sync`. Paired WSS delivery remains a later transport milestone.
+The local node exposes `ws://127.0.0.1:8787/v1/live` by default. A client must connect from an allowed Origin, send `{ "type": "hello", "protocolVersion": "v1" }`, and wait for `ready`. The node then sends small `hint` messages when local state may have changed. Clients recover missed or duplicate hints through `GET /v1/sync`.
 
 ## Run two paired nodes
 
@@ -31,7 +31,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
 openssl x509 -in .linko/node-a.crt -noout -fingerprint -sha256
 ```
 
-Create one owner-readable config (`chmod 600 .linko/peers.json`) for each node. `certSha256` is the certificate fingerprint with or without colons, and `bearerSecret` is a random value shared with the receiving node:
+Create one owner-readable config for each node, for example `chmod 600 .linko/peers.json`. Set `certSha256` to the other node's certificate fingerprint, with or without colons. Set the same random `bearerSecret` in the two entries for this pairing and use a different secret for each pairing.
 
 ```json
 {
@@ -47,7 +47,7 @@ Create one owner-readable config (`chmod 600 .linko/peers.json`) for each node. 
 }
 ```
 
-Start each process with its own DB, node ID, TLS files, and peer config. The HTTPS listener is disabled unless both TLS paths are set:
+Start each process with its own DB, node ID, TLS files, and peer config. When both run on one machine, use different local and peer ports. Set both TLS paths to enable the peer listener.
 
 ```sh
 LINKO_DB=.linko/a.sqlite LINKO_NODE_ID=node-a LINKO_PEERS_FILE=.linko/peers-a.json \
@@ -55,14 +55,18 @@ LINKO_TLS_KEY=.linko/node-a.key LINKO_TLS_CERT=.linko/node-a.crt \
 LINKO_PORT=8787 LINKO_PEER_PORT=8788 pnpm node:start
 ```
 
-The sample certificate is self-signed and its key is generated with the OS cryptographic random source; it is never derived from a node ID or address. Linko pins the configured SHA-256 fingerprint and checks `notBefore`/`notAfter` before sending a request body. An expired or not-yet-valid certificate is unavailable and is retried, never reported as delivered. For this MVP, renewal means generating a new key and certificate, comparing the new fingerprint out of band, updating `certSha256` on both sides, and restarting or explicitly re-pairing. Do not silently accept a changed fingerprint. A local or organizational CA can be introduced later for larger trusted LANs and automatic leaf rotation.
+The sample certificate is self-signed and its key is generated with the OS cryptographic random source. Linko checks the configured SHA-256 pin and the certificate validity window before sending a bearer header or payload. For renewal, generate a new key and certificate, verify the fingerprint out of band, update the peer config, and restart or explicitly re-pair.
 
-`GET /v1/peers` returns only `peerId` and `label`. `POST /v1/send` accepts `{peerId,envelope,clientId,commandId}`. It writes the local copy and outbox transactionally, retries the same event ID up to eight times with bounded exponential backoff, and deduplicates a command after restart. An exhausted item is visible as `abandoned`; an explicit new command can requeue the same event. `GET /v1/outbox` exposes delivery status and attempt count. The receiver accepts only authenticated HTTPS peer ingress; its local admin API is never exposed on that listener.
+`GET /v1/peers` returns only `peerId` and `label`. `POST /v1/send` accepts `{peerId,envelope,clientId,commandId}`. It writes the local copy and outbox transactionally, retries the same event ID up to eight times with bounded exponential backoff, and deduplicates a command after restart. An exhausted item is visible as `abandoned` and an explicit new command can requeue it. `GET /v1/outbox` exposes delivery status and attempt count.
+
+The outbox prefers `wss://<peer>/v1/peer/live` and retries over authenticated HTTPS when the live connection or receipt fails. Set `LINKO_PEER_WSS=0` to run an HTTPS-only node. Both transports use the same pairing. Peer routes accept delivery, while local administration stays on loopback.
 
 ## MVP contract
 
 `GET /v1/sync` returns flattened UI envelopes. Its opaque cursor covers arrivals, receipt/action changes, and outbox changes, and is scoped to the SQLite log epoch. `POST /v1/receipts` accepts `presented`, `read`, `acknowledged`, `approved`, or `rejected`; approval checks the requested action and expiry, and approved/rejected decisions are terminal for this milestone. Immutable envelopes cannot claim `facts`; the node projects those facts from its own durable rows.
 
-The approved [2026 transport direction](../../docs/decisions/0010-wss-live-session-and-recovery.md) selects WSS for online live sessions, with REST cursor sync and SQLite/outbox as canonical recovery. WSS live sessions, signatures, and message-layer E2EE remain outside this MVP. HTTPS pairing authenticates the configured peer channel and must not be replaced with plaintext or TOFU.
+WSS receipts confirm the receive transaction. Local read markers and action decisions remain in the node database. For protocol details, see the [transport specification](../../docs/specs/0003-lan-sync-and-transport.md#wss-live-session).
 
 `pnpm node:recovery-smoke` runs two real node processes against temporary SQLite databases and a self-signed HTTPS peer. It durably receives an event, kills the sending node before the peer acknowledgement, restarts it, and checks that the outbox retries and the peer still has one event. It also restarts the receiving node, resumes a cursor after a read change, and checks that both nodes converge on the same event set. The fixture uses the unset-by-default `LINKO_TEST_PEER_ACK_DELAY_MS` process setting only to place the forced-exit boundary after durable peer receipt.
+
+`pnpm node:peer-recovery-smoke` runs the WSS profile and also exercises a receiving process stopped before commit, resumption from a REST checkpoint, and reconfiguration to a new endpoint with the same pairing.

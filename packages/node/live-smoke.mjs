@@ -184,7 +184,7 @@ try {
   const receiverBase = await listen(createNodeServer({ store: receiverStore, allowedOrigins: [origin] }));
   const receiver = await connect(receiverBase);
   const senderStore = new NodeStore({ dbPath: ':memory:', peers: [{ peerId: 'receiver', label: 'receiver', endpoint: peerBase, certSha256: pin, bearerSecret: secret }] }); stores.push(senderStore);
-  const senderBase = await listen(createNodeServer({ store: senderStore, allowedOrigins: [origin] }));
+  const senderBase = await listen(createNodeServer({ store: senderStore, allowedOrigins: [origin], peerWss: false }));
   const sender = await connect(senderBase);
   const sent = await request(senderBase, '/v1/send', { peerId: 'receiver', envelope: envelope('peer ingress'), clientId: 'fixture', commandId: 'send-1' });
   await receiver.take('hint');

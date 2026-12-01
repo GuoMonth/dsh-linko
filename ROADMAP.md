@@ -30,7 +30,7 @@ Exit evidence: `pnpm contract:smoke`, `pnpm smoke`, and `pnpm web:smoke` pass; t
 
 ## Phase 2 — Paired two-node transport
 
-Status: paired HTTPS and process-recovery baseline implemented; WSS live sessions are approved by [ADR 0010](docs/decisions/0010-wss-live-session-and-recovery.md) but remain unimplemented, and the adversarial network matrix remains open.
+Status: paired WSS and HTTPS recovery are implemented. The automated two-node acceptance traces are in CI. Representative physical LAN and Wi-Fi validation remains open. See [ADR 0010](docs/decisions/0010-wss-live-session-and-recovery.md).
 
 - Add explicit pairing and authenticated peer sessions.
 - Add authenticated WSS live sessions for envelopes and receipts, using the same validation, durable commit, and deduplication rules as REST delivery.
@@ -40,7 +40,11 @@ Status: paired HTTPS and process-recovery baseline implemented; WSS live session
 
 WSS exit evidence: authenticated bidirectional exchange, bounded queues and backpressure, reconnect backoff, and crash/reconnect traces converge through REST and outbox recovery without duplicate inbox items or repeated action effects. The existing HTTPS recovery fixture does not close this gate.
 
-Current evidence: a real self-signed HTTPS push reaches the second node with one inbox item and a confirmed outbox. `pnpm node:recovery-smoke` now commits a forced-loss/restart trace: the sender's outbox is retried after a kill, the receiver resumes a cursor after restart, and both nodes converge on one event. The fixture is part of CI.
+Current evidence:
+
+- `pnpm test` runs the paired TLS fixtures. They cover live delivery in both directions, certificate and bearer rejection, the in-flight limit, oversized messages, heartbeat loss, reconnect backoff, HTTPS-only peers, stalled TLS, and lost receipts that recover without duplicate inbox items or action decisions.
+- `pnpm node:recovery-smoke` exercises forced restart over HTTPS. `pnpm node:peer-recovery-smoke` runs the WSS profile in two real processes and exercises crashes before receive and after durable commit, cursor catch-up, and a configured endpoint change without discovery.
+- The broader network matrix still needs representative firewall, Wi-Fi isolation, and real device sleep/resume evidence.
 
 ## Phase 3 — Envelope UI and Agent policy
 

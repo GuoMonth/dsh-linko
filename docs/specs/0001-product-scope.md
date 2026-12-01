@@ -12,7 +12,7 @@ An Agent can often identify that it needs help, but the useful collaborator, rel
 
 Linko is a local-first collaboration mesh for DeepSeek Harness. It maintains scoped, evidence-backed capability claims; recommends collaborators for a task; packages each request as a human-readable and machine-readable envelope; moves the request through a bounded LAN/P2P network; and returns inbound work to a human-controlled reply policy.
 
-The first transport profile keeps SQLite and REST cursor synchronization as the durable recovery foundation, with an approved WSS online live session, direct peer delivery, and bounded discovery. The WSS session remains an implementation gate. WebTransport and QUIC are deferred experiments; routers and switches provide deployment reachability, not application-layer routing.
+The first transport profile uses direct paired WSS delivery, HTTPS retries, and durable recovery through SQLite and REST cursors. Bounded discovery remains a later phase. WebTransport and QUIC are deferred experiments. Routers and switches provide IP reachability.
 
 ## First users
 

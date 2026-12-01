@@ -1,7 +1,7 @@
 import type { Server } from "node:http";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
 
-// Local UI session limits, independent of the future paired-peer WSS profile.
+// Local UI session limits, independent of paired-peer WSS.
 export const LIVE_LIMITS = {
   clients: 32,
   frameBytes: 4096,

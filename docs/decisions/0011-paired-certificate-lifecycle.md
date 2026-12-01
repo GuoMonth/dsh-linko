@@ -10,11 +10,11 @@ The MVP uses one randomly generated private key and one self-signed TLS leaf per
 
 Certificates are generated with the operating system CSPRNG. A certificate is signed metadata around a public key; it must never be deterministically derived from a node ID, nickname, IP address, or cognitive-ledger value. Private keys stay owner-readable only and never enter JSON, SQLite, message envelopes, or logs.
 
-The same TLS certificate protects the paired HTTPS listener and its future paired WSS listener. The local browser hint channel stays loopback-only and uses plain `ws://`; it is not a replacement for peer authentication.
+The paired listener uses the same TLS certificate for HTTPS and WSS. The browser hint channel uses loopback `ws://`.
 
 ## Validity and expiry
 
-The sender checks both the configured fingerprint and the peer certificate's `notBefore`/`notAfter` window before writing a request body. An expired or not-yet-valid certificate produces a retryable unavailable state; it cannot be reported as delivered. Clock skew is an operational error and must be visible.
+The sender checks both the configured fingerprint and the peer certificate's `notBefore`/`notAfter` window before sending the bearer header or any payload over HTTPS or WSS. An expired or not-yet-valid certificate produces a retryable unavailable state. Clock skew is an operational error and must be visible.
 
 The initial local profile uses a long-lived leaf to keep manual pairing manageable. The planned expiry warnings are 30, 7, and 1 day; the renewal command and UI warning are not yet implemented. Renewal creates a new key and certificate, so its fingerprint changes. The owner must update the peer pin or complete an explicit re-pair before delivery resumes. Renewal is atomic at the configuration boundary: keep the old configuration until the new pin has been verified on both sides.
 

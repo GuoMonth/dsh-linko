@@ -1,0 +1,144 @@
+import type { IncomingMessage } from "node:http";
+import { Agent, request, type RequestOptions } from "node:https";
+import { isIP } from "node:net";
+import type { Duplex } from "node:stream";
+import { connect, type PeerCertificate, type TLSSocket } from "node:tls";
+import { normalizeFingerprint, StoreError, type NodeStore } from "./store.js";
+import type { Envelope, PeerConfig } from "./types.js";
+
+export const PEER_MESSAGE_BYTES = 1024 * 1024;
+const TLS_TIMEOUT_MS = 2500;
+const HTTPS_TIMEOUT_MS = 4000;
+
+export interface PeerDelivery {
+  envelope: Envelope;
+  attemptId: string;
+}
+
+export function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+export async function readJsonBody(message: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of message) {
+    const input: unknown = chunk;
+    if (!Buffer.isBuffer(input) && typeof input !== "string") {
+      throw new StoreError("INVALID_INPUT", "HTTP body must contain bytes or text");
+    }
+    const buffer = typeof input === "string" ? Buffer.from(input) : input;
+    bytes += buffer.length;
+    if (bytes > PEER_MESSAGE_BYTES) {
+      throw new StoreError("PAYLOAD_TOO_LARGE", `HTTP body exceeds ${PEER_MESSAGE_BYTES} bytes`, 413);
+    }
+    chunks.push(buffer);
+  }
+  if (bytes === 0) throw new StoreError("INVALID_INPUT", "HTTP body is required");
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  catch { throw new StoreError("INVALID_JSON", "HTTP body must be valid JSON"); }
+}
+
+export function authenticatePeer(store: NodeStore, authorization: string | undefined): PeerConfig {
+  if (!authorization?.startsWith("Bearer ")) {
+    throw new StoreError("UNAUTHORIZED_PEER", "peer authentication failed", 401);
+  }
+  return store.peerForSecret(authorization.slice("Bearer ".length));
+}
+
+// The recovery fixture pauses between the receive transaction and its receipt.
+export function peerReceiptDelayMs(): number {
+  const delay = Number(process.env.LINKO_TEST_PEER_ACK_DELAY_MS ?? 0);
+  return Number.isInteger(delay) && delay > 0 ? delay : 0;
+}
+
+export function isPeerCertificateValid(cert: Pick<PeerCertificate, "valid_from" | "valid_to">, now = Date.now()): boolean {
+  const validFrom = Date.parse(cert.valid_from ?? "");
+  const validTo = Date.parse(cert.valid_to ?? "");
+  return Number.isFinite(validFrom) && Number.isFinite(validTo) && validFrom <= now && now <= validTo;
+}
+
+/** Hold the TLS socket until the explicit pin passes, before HTTP can write its bearer header. */
+export class PinnedPeerAgent extends Agent {
+  private readonly connecting = new Set<TLSSocket>();
+  private certificate: PeerCertificate | undefined;
+
+  constructor(private readonly peer: PeerConfig) {
+    super({ keepAlive: false, maxCachedSessions: 0 });
+  }
+
+  get valid(): boolean {
+    return this.certificate !== undefined && isPeerCertificateValid(this.certificate);
+  }
+
+  override createConnection(_options: RequestOptions, callback?: (error: Error | null, stream: Duplex) => void): undefined {
+    if (!callback) throw new Error("pinned TLS requires asynchronous connection setup");
+    const endpoint = new URL(this.peer.endpoint);
+    const host = endpoint.hostname.replace(/^\[|\]$/g, "");
+    const socket = connect({
+      host,
+      port: Number(endpoint.port || 443),
+      ...(isIP(host) ? {} : { servername: host }),
+      rejectUnauthorized: false, // The verified pin is the trust anchor for this self-signed profile.
+    }, () => {
+      const certificate = socket.getPeerCertificate();
+      if (!isPeerCertificateValid(certificate)) {
+        socket.destroy(new Error("peer certificate is expired or not yet valid"));
+      } else if (normalizeFingerprint(certificate.fingerprint256 ?? "") !== normalizeFingerprint(this.peer.certSha256)) {
+        socket.destroy(new Error("peer certificate fingerprint mismatch"));
+      } else {
+        this.certificate = certificate;
+        finish(null);
+      }
+    });
+    this.connecting.add(socket);
+    const timeout = setTimeout(() => socket.destroy(new Error("peer TLS handshake timed out")), TLS_TIMEOUT_MS);
+    const prematureClose = () => finish(new Error("peer TLS connection closed before authentication"));
+    const finish = (error: Error | null) => {
+      clearTimeout(timeout);
+      socket.off("error", finish);
+      socket.off("close", prematureClose);
+      this.connecting.delete(socket);
+      callback(error, socket);
+    };
+    socket.once("error", finish);
+    socket.once("close", prematureClose);
+    return undefined;
+  }
+
+  override destroy(): void {
+    for (const socket of this.connecting) socket.destroy();
+    super.destroy();
+  }
+}
+
+export async function deliverOverHttps(peer: PeerConfig, delivery: PeerDelivery, signal: AbortSignal): Promise<void> {
+  const agent = new PinnedPeerAgent(peer);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const outgoing = request(new URL("/v1/peer/events", peer.endpoint), {
+        agent,
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${peer.bearerSecret}` },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(HTTPS_TIMEOUT_MS)]),
+      }, (response) => {
+        const status = response.statusCode ?? 500;
+        if (status < 200 || status >= 300) {
+          response.destroy();
+          reject(new Error(`peer returned ${status}`));
+          return;
+        }
+        readJsonBody(response).then((value) => {
+          const receipt = record(value);
+          if (receipt?.delivery !== "confirmed" || receipt.eventId !== delivery.envelope.id) {
+            reject(new Error("peer HTTPS receipt does not confirm the sent event"));
+          } else resolve();
+        }, reject);
+      });
+      outgoing.once("error", reject);
+      outgoing.end(JSON.stringify(delivery));
+    });
+  } finally { agent.destroy(); }
+}
