@@ -30,36 +30,37 @@ Exit evidence: `pnpm contract:smoke`, `pnpm smoke`, and `pnpm web:smoke` pass; t
 
 ## Phase 2 — Paired two-node transport
 
-Status: paired WSS and HTTPS recovery are implemented. The automated two-node acceptance traces are in CI. Representative physical LAN and Wi-Fi validation remains open. See [ADR 0010](docs/decisions/0010-wss-live-session-and-recovery.md).
+Paired WSS and HTTPS recovery landed on main. Automated two-node acceptance passed on Node.js 24.22.3 and 26.13.1 after the merge. Phase 2 remains open for physical network validation. [PR #3](https://github.com/GuoMonth/dsh-linko/pull/3) · [Transport decision](docs/decisions/0010-wss-live-session-and-recovery.md) · [Main branch CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46592583502)
 
-- Add explicit pairing and authenticated peer sessions.
-- Add authenticated WSS live sessions for envelopes and receipts, using the same validation, durable commit, and deduplication rules as REST delivery.
-- Keep REST cursor sync and the SQLite outbox as canonical recovery; resume from durable checkpoints and retry uncertain deliveries with the same event identity.
-- Add bounded queues, retries, backoff, log epochs, and reset recovery.
-- Test ordinary TCP, IP changes, sleeping nodes, firewalls, half-open sockets, missing mDNS, lost acknowledgements, and duplicate live/recovered events.
+### Implemented
 
-WSS exit evidence: authenticated bidirectional exchange, bounded queues and backpressure, reconnect backoff, and crash/reconnect traces converge through REST and outbox recovery without duplicate inbox items or repeated action effects. The existing HTTPS recovery fixture does not close this gate.
+- Explicitly paired nodes exchange envelopes and delivery receipts over authenticated WSS. HTTPS retries use the same validation, SQLite receive transaction, and event identity.
+- Bounded sessions and in-flight deliveries apply backpressure. Heartbeats and receipt deadlines detect failed connections, and reconnects back off per peer.
+- The outbox retains pending deliveries and retries uncertain ones. Local clients catch up through REST cursors scoped to the log epoch. When the node requests a cursor reset, the inbox clears its projection and starts a fresh paginated sync.
 
-Current evidence:
+### Automated acceptance
 
 - `pnpm test` runs the paired TLS fixtures. They cover live delivery in both directions, certificate and bearer rejection, the in-flight limit, oversized messages, heartbeat loss, reconnect backoff, HTTPS-only peers, stalled TLS, and lost receipts that recover without duplicate inbox items or action decisions.
 - `pnpm node:recovery-smoke` exercises forced restart over HTTPS. `pnpm node:peer-recovery-smoke` runs the WSS profile in two real processes and exercises crashes before receive and after durable commit, cursor catch-up, and a configured endpoint change without discovery.
-- The broader network matrix still needs representative firewall, Wi-Fi isolation, and real device sleep/resume evidence.
+
+### Remaining field acceptance
+
+Exercise firewall blocking, Wi-Fi client isolation, and actual device sleep and resume on representative physical networks. Record the transition from retryable unavailability to recovery after reachability returns. Verify that outbox confirmation and REST catch-up converge without duplicate inbox items or action decisions.
 
 ## Phase 3 — Envelope UI and Agent policy
 
-Status: human-first envelope UI implemented; policy breadth remains planned.
+The Phase 3 approval profile is implemented. The node enforces scope and budgets at approval, and the inbox provides a human review and decision trail. [Action policy](docs/specs/0008-action-policy-boundary.md) · [ADR 0012](docs/decisions/0012-local-agent-approval-policy.md)
 
-- Render the cover before the body and keep untrusted surfaces inert.
-- Show human, delegated Agent, autonomous Agent, and system authorship.
-- Add risk, intent, expiry, capability, approval, fan-out, and byte policies.
-- Use one obvious next action, immediate feedback, reversible choices, and a compact audit trail.
+- The UI renders the cover first, keeps untrusted surfaces inert, and distinguishes human, delegated Agent, autonomous Agent, and system authorship.
+- People can inspect the sender, authority, context, audience, exact action, capability, peer scope, and budgets before approving. High-risk requests, commands, and delegations require a matching local grant and an unexpired scope.
+- The inbox waits for a matching receipt, shows immediate submission feedback and the node's recent decisions, and retries an uncertain submission under the original action ID. People can cancel confirmation or restore a locally dismissed item. [Web design](packages/web/DESIGN.md)
+- The direct-send route and its worker check fan-out and canonical UTF-8 bytes. The Bridge submits scoped requests through the local API. Approval records a decision without starting execution.
 
-Current evidence: a person can inspect sender, authority, context, audience, and action before approving; decisions wait for node confirmation and no fake undo is offered. A durable local-dismissal policy remains open.
+Acceptance evidence comes from `pnpm test`, `pnpm contract:smoke`, `pnpm bridge:contract:smoke`, and `pnpm web:smoke`. They cover gate failures, expiry and grant removal, idempotent recovery, exact byte limits, local audit visibility, and the Web and Bridge contracts.
 
 ## Phase 4a — Groups over the event log
 
-Experimental kernel implemented; the profile remains planned until transport and recovery evidence closes the gate.
+The experimental group membership reducer is implemented. The group profile still requires the remaining Phase 2 field validation and group-specific delivery and recovery evidence.
 
 - Keep the dependency-free group membership reducer as a domain kernel and define one designated membership signer per group.
 - Enforce the 500 active-principal profile at signed version commits; initial profile permits one active device per principal.

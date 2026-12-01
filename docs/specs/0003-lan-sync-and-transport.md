@@ -44,6 +44,8 @@ GET  /v1/peer/live            (WSS upgrade on the peer listener only)
 
 `/v1/send` commits the local envelope and its outbox row together. A retry uses the same `clientId` and `commandId`; the receiver stores the same event identity at least once and returns a duplicate response when appropriate. The sender has a finite retry budget and exposes `abandoned` rather than retrying forever; a new explicit command can requeue the same event. The peer listener has no local-admin routes, requires the configured bearer secret, and checks the configured certificate pin on outbound connections. The local admin listener stays on loopback. A peer directory exposes labels only, never secrets.
 
+Successful HTTPS peer delivery returns `{ eventId, delivery: "confirmed", duplicate }` after the receive transaction commits. The receiving node exposes projections and action history through its loopback API.
+
 Expired tokens or changed log epochs trigger an explicit bounded snapshot-plus-delta recovery. An incompatible protocol version produces a version error; a snapshot cannot fix protocol incompatibility. Missing dependencies remain bounded pending work. See [state and storage](0005-state-and-storage.md).
 
 ## WSS live session

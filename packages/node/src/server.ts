@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
-import { NodeStore, StoreError, type NodeStoreOptions, type PendingOutbox } from "./store.js";
+import { NodeStore, StoreError, outboundPolicyFailure, type NodeStoreOptions, type PendingOutbox } from "./store.js";
+import { decisionActionId } from "./agent-policy.js";
 import { LiveHub } from "./live.js";
 import { attachPeerLive, PeerLiveSender } from "./peer-live.js";
 import { authenticatePeer, deliverOverHttps, peerReceiptDelayMs, readJsonBody as readBody, record, type PeerDelivery } from "./peer-transport.js";
@@ -26,9 +27,17 @@ function errorResponse(res: ServerResponse, error: unknown, origin?: string, all
   if (error instanceof StoreError) { json(res, error.status, { error: { code: error.code, message: error.message, ...error.details } }, origin, allowedOrigins); return; }
   json(res, 500, { error: { code: "INTERNAL_ERROR", message: "internal server error" } }, origin, allowedOrigins);
 }
-function wireEvent(item: ReturnType<NodeStore["sync"]>["events"][number], store?: NodeStore): Record<string, unknown> {
-  const action = Object.values(item.state.actions)[0]?.status ?? "requested";
-  const outbound = store?.outboxStatus(item.eventId) ?? "confirmed";
+function wireEvent(item: ReturnType<NodeStore["sync"]>["events"][number], store: NodeStore): Record<string, unknown> {
+  const actionId = decisionActionId(item.envelope);
+  const actions = Object.entries(item.state.actions);
+  const selected = actionId === null ? undefined : item.state.actions[actionId];
+  const action = selected?.status ?? actions[0]?.[1].status ?? "requested";
+  const actionDecisions = actions
+    .filter(([, fact]) => fact.status === "approved" || fact.status === "rejected")
+    .sort(([, first], [, second]) => Date.parse(second.updatedAt) - Date.parse(first.updatedAt))
+    .slice(0, 6)
+    .map(([actionId, fact]) => ({ actionId, status: fact.status, at: fact.updatedAt }));
+  const outbound = store.outboxStatus(item.eventId) ?? "confirmed";
   return {
     ...item.envelope,
     eventId: item.eventId,
@@ -40,6 +49,8 @@ function wireEvent(item: ReturnType<NodeStore["sync"]>["events"][number], store?
       inbox: item.state.delivered ? "delivered" : "absent",
       acknowledgement: item.state.acknowledgedAt === null ? "absent" : "acknowledged",
       action,
+      decisionActionId: actionId,
+      actionDecisions,
       devices: item.state.devices.map((device) => ({ deviceId: device.deviceId, label: device.deviceId, presentation: device.presentation })),
     },
   };
@@ -68,7 +79,7 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
     const result = store.receivePeer(input?.envelope ?? input?.event ?? body, input?.attemptId, peer.peerId);
     const delayMs = peerReceiptDelayMs();
     if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    json(res, result.duplicate ? 200 : 201, { eventId: result.eventId, delivery: "confirmed", duplicate: result.duplicate, event: wireEvent(result.item, store) });
+    json(res, result.duplicate ? 200 : 201, { eventId: result.eventId, delivery: "confirmed", duplicate: result.duplicate });
     return;
   }
   if (!localHostAllowed(req.headers.host)) throw new StoreError("HOST_NOT_ALLOWED", "local API accepts loopback Host only", 403);
@@ -115,6 +126,11 @@ function jsonBody(value: unknown): Record<string, unknown> { return value && typ
 
 async function deliver(pending: PendingOutbox, store: NodeStore, live: PeerLiveSender | undefined, signal: AbortSignal): Promise<void> {
   const eventId = pending.item.eventId;
+  const budget = outboundPolicyFailure(pending.envelope);
+  if (budget) {
+    store.markOutboxResult(eventId, false, `${budget.code}: ${budget.message}`, true);
+    return;
+  }
   store.markSending(eventId);
   const delivery: PeerDelivery = { envelope: pending.envelope, attemptId: `peer:${store.nodeId}:${eventId}` };
   try {
@@ -155,7 +171,7 @@ function startDeliveryWorker(store: NodeStore, liveEnabled: boolean): () => void
 }
 
 export function createNodeServer(options: NodeServerOptions = {}): Server {
-  const store = options.store ?? new NodeStore({ dbPath: options.dbPath, nodeId: options.nodeId, peers: options.peers });
+  const store = options.store ?? new NodeStore(options);
   const allowedOrigins = options.allowedOrigins ?? (process.env.LINKO_ALLOWED_ORIGINS?.split(",").map((value) => value.trim()).filter(Boolean) ?? ["http://127.0.0.1:4173", "http://localhost:4173"]);
   const liveHub = options.websocket === false ? undefined : new LiveHub({ allowedOrigins, hostAllowed: localHostAllowed, nodeInfo: () => ({ nodeId: store.nodeId, logEpoch: store.logEpoch }) });
   const server = createServer((req, res) => { route(req, res, store, allowedOrigins, false, liveHub).catch((error: unknown) => errorResponse(res, error, typeof req.headers.origin === "string" ? req.headers.origin : undefined, allowedOrigins)); });
@@ -175,7 +191,7 @@ export function createNodeServer(options: NodeServerOptions = {}): Server {
 
 /** A separate TLS listener for authenticated peer HTTPS and WSS ingress. */
 export function createPeerServer(options: NodeServerOptions & { tls: { key: string | Buffer; cert: string | Buffer } }): HttpsServer {
-  const store = options.store ?? new NodeStore({ dbPath: options.dbPath, nodeId: options.nodeId, peers: options.peers });
+  const store = options.store ?? new NodeStore(options);
   const server = createHttpsServer({ key: options.tls.key, cert: options.tls.cert }, (req, res) => { route(req, res, store, [], true).catch((error: unknown) => errorResponse(res, error)); });
   const closeLive = options.peerWss === false ? undefined : attachPeerLive(server, store);
   const close = server.close.bind(server);

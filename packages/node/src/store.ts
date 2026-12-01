@@ -3,9 +3,9 @@ import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { actionBinding, reduceActionDecision, type ActionAttempt } from "./action-policy.js";
+import { checkOutboundBudget, decisionActionId, MAX_ENVELOPE_BYTES, policyRecord, readGrantDocument, requestedActions, type ActionGrant, type LocalActionPolicy, type PolicyFailure } from "./agent-policy.js";
 import type { ActionState, Envelope, EventState, OutboxItem, PeerConfig, SyncItem } from "./types.js";
 
-const MAX_EVENT_BYTES = 1024 * 1024;
 const MAX_BATCH = 100;
 const MAX_STRING = 4096;
 const MAX_OUTBOX_ATTEMPTS = 8;
@@ -74,11 +74,11 @@ function asEnvelope(value: unknown, ensureIdentity = false): Envelope {
     copy.cover = cover;
   }
   const canonicalPayload = canonicalize(copy);
-  if (Buffer.byteLength(canonicalPayload, "utf8") > MAX_EVENT_BYTES) throw new StoreError("PAYLOAD_TOO_LARGE", `envelope exceeds ${MAX_EVENT_BYTES} bytes`, 413);
+  if (Buffer.byteLength(canonicalPayload, "utf8") > MAX_ENVELOPE_BYTES) throw new StoreError("PAYLOAD_TOO_LARGE", `envelope exceeds ${MAX_ENVELOPE_BYTES} bytes`, 413);
   const derivedId = deriveEventId(copy);
   if (providedId !== undefined && providedId !== derivedId) throw new StoreError("EVENT_ID_MISMATCH", "event id does not match canonical payload", 409);
   const envelope = { ...copy, id: derivedId } as Envelope;
-  if (Buffer.byteLength(canonicalize(envelope), "utf8") > MAX_EVENT_BYTES) throw new StoreError("PAYLOAD_TOO_LARGE", `envelope exceeds ${MAX_EVENT_BYTES} bytes`, 413);
+  if (Buffer.byteLength(canonicalize(envelope), "utf8") > MAX_ENVELOPE_BYTES) throw new StoreError("PAYLOAD_TOO_LARGE", `envelope exceeds ${MAX_ENVELOPE_BYTES} bytes`, 413);
   return envelope;
 }
 function decodeEnvelope(value: unknown): Envelope {
@@ -122,11 +122,38 @@ export interface NodeStoreOptions {
   nodeId?: string | undefined;
   peers?: readonly PeerConfig[] | undefined;
   clock?: () => string;
+  actionGrants?: readonly ActionGrant[] | undefined;
 }
 export interface InsertResult { eventId: string; cursor: number; duplicate: boolean; attemptId: string; item: SyncItem; }
 export interface SyncResult { events: SyncItem[]; cursor: string; nextCursor: string; hasMore: boolean; logEpoch: string; }
 export interface SendResult { eventId: string; item: SyncItem; delivery: "queued" | "confirmed"; duplicate: boolean; }
 export interface PendingOutbox { item: OutboxItem; envelope: Envelope; peer: PeerConfig; }
+
+export function readActionGrants(path: string): ActionGrant[] {
+  try {
+    const metadata = statSync(path);
+    if ((metadata.mode & 0o077) !== 0) {
+      throw new StoreError("CONFIG_PERMISSIONS", "action policy config must be readable only by its owner");
+    }
+    if (!metadata.isFile() || metadata.size > MAX_ENVELOPE_BYTES) {
+      throw new StoreError("CONFIG_INVALID", "action policy config must be a regular file of at most 1 MiB");
+    }
+    const document: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return readGrantDocument(document);
+  } catch (error) {
+    if (error instanceof StoreError) throw error;
+    throw new StoreError("CONFIG_INVALID", "action policy config could not be read or validated");
+  }
+}
+
+export function outboundPolicyFailure(envelope: Envelope): PolicyFailure | null {
+  return checkOutboundBudget(envelope, Buffer.byteLength(canonicalize(envelope), "utf8"));
+}
+
+function requireOutboundBudget(envelope: Envelope): void {
+  const failure = outboundPolicyFailure(envelope);
+  if (failure) throw new StoreError(failure.code, failure.message, failure.code === "POLICY_BYTE_LIMIT" ? 413 : 400);
+}
 
 export function readPeerConfig(path: string): PeerConfig[] {
   let parsed: unknown;
@@ -160,6 +187,7 @@ export class NodeStore {
   private readonly commitListeners = new Set<() => void>();
   private readonly clock: () => string;
   private readonly peerMap: Map<string, PeerConfig>;
+  private readonly localActionPolicy: LocalActionPolicy;
   constructor(options: NodeStoreOptions = {}) {
     this.dbPath = options.dbPath ?? process.env.LINKO_DB ?? ".linko/node.sqlite";
     this.clock = options.clock ?? now;
@@ -190,6 +218,10 @@ export class NodeStore {
     const missing = this.db.prepare("SELECT e.event_id FROM events e LEFT JOIN changes c ON c.event_id = e.event_id WHERE c.event_id IS NULL").all() as unknown as SqlRow[];
     for (const row of missing) this.db.prepare("INSERT INTO changes(event_id, kind, created_at) VALUES (?, 'arrival', ?)").run(String(row.event_id), now());
     this.peerMap = new Map((options.peers ?? []).map((peer) => { const checked = validatePeerConfig(peer); return [checked.peerId, checked] as const; }));
+    this.localActionPolicy = {
+      grants: options.actionGrants ?? [],
+      hasPeer: (peerId) => this.peerMap.has(peerId),
+    };
     // A process can die after marking an item sending. Requeue those durable jobs on restart.
     const stale = this.db.prepare("SELECT event_id FROM outbox WHERE status = 'sending'").all() as unknown as SqlRow[];
     for (const row of stale) {
@@ -248,8 +280,9 @@ export class NodeStore {
     }
     if (devices.size === 0 && (row.presented_at !== null || row.read_at !== null)) devices.set("device:local", row.read_at !== null ? "read" : "presented");
     const actionRows = this.db.prepare("SELECT action_id, status, updated_at FROM actions WHERE event_id = ? ORDER BY action_id").all(eventId) as unknown as SqlRow[];
-    const actions: EventState["actions"] = {};
-    for (const action of actionRows) actions[String(action.action_id)] = { status: String(action.status) as ActionState, updatedAt: String(action.updated_at) };
+    const actions: EventState["actions"] = Object.fromEntries(actionRows.map((action) => [
+      String(action.action_id), { status: String(action.status) as ActionState, updatedAt: String(action.updated_at) },
+    ]));
     return { id: eventId, eventId, cursor: Number(row.cursor), originPeerId: row.origin_peer_id === null || row.origin_peer_id === undefined ? null : String(row.origin_peer_id), envelope: decodeEnvelope(row.canonical_json), state: { delivered: true, deliveredAt: String(row.delivered_at), presentedAt: row.presented_at === null ? null : String(row.presented_at), readAt: row.read_at === null ? null : String(row.read_at), acknowledgedAt: row.acknowledged_at === null ? null : String(row.acknowledged_at), devices: [...devices.entries()].map(([deviceId, presentation]) => ({ deviceId, presentation })), actions } };
   }
   getItem(eventId: string): SyncItem { return this.itemFromRow(this.eventRow(stringValue(eventId, "eventId"))); }
@@ -283,9 +316,7 @@ export class NodeStore {
     if (command !== undefined) this.db.prepare("INSERT INTO commands(client_id, command_id, event_id, payload_hash, created_at) VALUES (?, ?, ?, ?, ?)").run(client, command, eventId, payloadHash, timestamp);
     this.db.prepare("INSERT INTO inbox(event_id, delivered_at) VALUES (?, ?)").run(eventId, timestamp);
     this.db.prepare("INSERT INTO event_origins(event_id, peer_id) VALUES (?, ?)").run(eventId, sourcePeerId ?? null);
-    const semantic = envelope.semantic && typeof envelope.semantic === "object" && !Array.isArray(envelope.semantic) ? envelope.semantic as Record<string, unknown> : null;
-    const availableActions = semantic && Array.isArray(semantic.availableActions) ? semantic.availableActions.filter((action): action is string => typeof action === "string" && action.length > 0 && action.length <= 256) : [];
-    for (const actionId of availableActions) {
+    for (const actionId of requestedActions(envelope)) {
       const binding = actionBinding(envelope, eventId, actionId, "");
       this.db.prepare("INSERT OR IGNORE INTO actions(event_id, action_id, status, updated_at, event_digest, audience, authority, policy_version, device_id) VALUES (?, ?, 'requested', ?, ?, ?, ?, ?, NULL)").run(eventId, actionId, timestamp, binding.eventDigest, binding.audience, binding.authority, binding.policyVersion);
     }
@@ -311,7 +342,9 @@ export class NodeStore {
         const existingEventId = String(existingCommand.event_id);
         const existingOutbox = asRow(this.db.prepare("SELECT peer_id, status FROM outbox WHERE event_id = ?").get(existingEventId));
         if (existingOutbox && String(existingOutbox.peer_id) !== peerId) throw new StoreError("OUTBOX_CONFLICT", "event is already queued for another peer", 409);
+        if (existingOutbox?.status === "rejected") requireOutboundBudget(this.getItem(existingEventId).envelope);
         if (!existingOutbox) {
+          requireOutboundBudget(this.getItem(existingEventId).envelope);
           const timestamp = now();
           this.db.prepare("INSERT INTO outbox(event_id, peer_id, status, attempts, next_attempt_at, created_at, updated_at) VALUES (?, ?, 'queued', 0, ?, ?, ?)").run(existingEventId, peerId, timestamp, timestamp, timestamp);
           this.addChange(existingEventId, "outbox_queued");
@@ -319,6 +352,7 @@ export class NodeStore {
         const existingItem = this.getItem(existingEventId); const out = asRow(this.db.prepare("SELECT status FROM outbox WHERE event_id = ?").get(existingEventId));
         this.commit(); return { eventId: String(existingCommand.event_id), item: existingItem, delivery: out && String(out.status) === "confirmed" ? "confirmed" : "queued", duplicate: true };
       }
+      requireOutboundBudget(candidate);
       const result = this.insertEnvelopeTx(candidate, undefined, commandId, clientId, undefined, false, hash);
       const timestamp = now();
       const existingOutbox = asRow(this.db.prepare("SELECT peer_id, status FROM outbox WHERE event_id = ?").get(result.eventId));
@@ -357,14 +391,13 @@ export class NodeStore {
     try {
       const item = this.getItem(eventId); const timestamp = this.clock();
       if (state === "approved" || state === "rejected") {
-        const semantic = item.envelope.semantic; const available = semantic && typeof semantic === "object" && !Array.isArray(semantic) && Array.isArray((semantic as Record<string, unknown>).availableActions) ? (semantic as Record<string, unknown>).availableActions as unknown[] : [];
-        const actionId = typeof body.actionId === "undefined"
-          ? available.length === 1
-            ? stringValue(available[0], "availableActions[0]", 256)
-            : available.includes("primary")
-              ? "primary"
-              : (() => { throw new StoreError("ACTION_REQUIRED", "actionId is required when an envelope offers multiple actions", 400); })()
-          : stringValue(body.actionId, "actionId", 256);
+        const available = requestedActions(item.envelope);
+        const scopedAction = policyRecord(item.envelope.policy)?.action === undefined ? null : decisionActionId(item.envelope);
+        const defaultAction = scopedAction ?? (available.length === 1 ? available[0] : available.includes("primary") ? "primary" : undefined);
+        if (body.actionId === undefined && defaultAction === undefined) {
+          throw new StoreError("ACTION_REQUIRED", "receipt must name a requested action", 400);
+        }
+        const actionId = stringValue(body.actionId === undefined ? defaultAction : body.actionId, "actionId", 256);
         if (!available.includes(actionId)) throw new StoreError("ACTION_NOT_REQUESTED", "action is not requested by this envelope", 409);
         const existing = asRow(this.db.prepare("SELECT status, event_digest, audience, authority, policy_version, device_id FROM actions WHERE event_id = ? AND action_id = ?").get(eventId, actionId));
         if (!existing) throw new StoreError("ACTION_NOT_REQUESTED", "action request state is missing", 409);
@@ -380,7 +413,7 @@ export class NodeStore {
             deviceId: existing.device_id === null || existing.device_id === undefined ? "" : String(existing.device_id),
           },
         } : null;
-        const decision = reduceActionDecision({ eventDigest: eventId, envelope: item.envelope, actionId, decision: state, deviceId, at: timestamp, previous });
+        const decision = reduceActionDecision({ eventDigest: eventId, envelope: item.envelope, actionId, decision: state, deviceId, at: timestamp, previous, localPolicy: this.localActionPolicy });
         if (!decision.ok) throw new StoreError(decision.code, decision.message, decision.code === "INVALID_INPUT" ? 400 : 409);
         if (!decision.duplicate) {
           this.db.prepare("INSERT INTO actions(event_id, action_id, status, updated_at, event_digest, audience, authority, policy_version, device_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(event_id, action_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at, event_digest = excluded.event_digest, audience = excluded.audience, authority = excluded.authority, policy_version = excluded.policy_version, device_id = excluded.device_id").run(eventId, actionId, state, timestamp, binding.eventDigest, binding.audience, binding.authority, binding.policyVersion, binding.deviceId);
@@ -413,7 +446,29 @@ export class NodeStore {
   markSending(eventId: string): OutboxItem {
     this.db.exec("BEGIN IMMEDIATE"); try { const row = asRow(this.db.prepare("SELECT attempts, peer_id FROM outbox WHERE event_id = ?").get(eventId)); if (!row) throw new StoreError("OUTBOX_NOT_FOUND", "outbox item was not found", 404); const attempts = Number(row.attempts) + 1; const timestamp = now(); this.db.prepare("UPDATE outbox SET status = 'sending', attempts = ?, updated_at = ?, last_error = NULL WHERE event_id = ?").run(attempts, timestamp, eventId); this.addChange(eventId, "outbox_sending"); this.commit(); return { eventId, peerId: String(row.peer_id), status: "sending", attempts, nextAttemptAt: null }; } catch (error) { try { this.db.exec("ROLLBACK"); } catch { /* keep original */ } if (error instanceof StoreError) throw error; throw new StoreError("STORAGE_ERROR", "storage operation failed", 500); }
   }
-  markOutboxResult(eventId: string, ok: boolean, errorMessage?: string): OutboxItem {
-    this.db.exec("BEGIN IMMEDIATE"); try { const row = asRow(this.db.prepare("SELECT peer_id, attempts FROM outbox WHERE event_id = ?").get(eventId)); if (!row) throw new StoreError("OUTBOX_NOT_FOUND", "outbox item was not found", 404); const attempts = Number(row.attempts); const timestamp = now(); if (ok) this.db.prepare("UPDATE outbox SET status = 'confirmed', next_attempt_at = NULL, updated_at = ?, last_error = NULL WHERE event_id = ?").run(timestamp, eventId); else if (attempts >= MAX_OUTBOX_ATTEMPTS) this.db.prepare("UPDATE outbox SET status = 'abandoned', next_attempt_at = NULL, updated_at = ?, last_error = ? WHERE event_id = ?").run(timestamp, (errorMessage ?? "peer delivery failed; retry budget exhausted").slice(0, 256), eventId); else { const delay = Math.min(30_000, 250 * (2 ** Math.min(attempts - 1, 7))); const next = new Date(Date.now() + delay).toISOString(); this.db.prepare("UPDATE outbox SET status = 'retry_wait', next_attempt_at = ?, updated_at = ?, last_error = ? WHERE event_id = ?").run(next, timestamp, (errorMessage ?? "peer delivery failed").slice(0, 256), eventId); } this.addChange(eventId, ok ? "outbox_confirmed" : attempts >= MAX_OUTBOX_ATTEMPTS ? "outbox_abandoned" : "outbox_retry"); this.commit(); const result = asRow(this.db.prepare("SELECT event_id, peer_id, status, attempts, next_attempt_at, last_error FROM outbox WHERE event_id = ?").get(eventId)); if (!result) throw new StoreError("STORAGE_ERROR", "outbox result disappeared", 500); return { eventId: String(result.event_id), peerId: String(result.peer_id), status: String(result.status) as OutboxItem["status"], attempts: Number(result.attempts), nextAttemptAt: result.next_attempt_at === null ? null : String(result.next_attempt_at), ...(result.last_error ? { lastError: String(result.last_error) } : {}) }; } catch (error) { try { this.db.exec("ROLLBACK"); } catch { /* keep original */ } if (error instanceof StoreError) throw error; throw new StoreError("STORAGE_ERROR", "storage operation failed", 500); }
+  markOutboxResult(eventId: string, ok: boolean, errorMessage?: string, rejected = false): OutboxItem {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = asRow(this.db.prepare("SELECT peer_id, attempts FROM outbox WHERE event_id = ?").get(eventId));
+      if (!row) throw new StoreError("OUTBOX_NOT_FOUND", "outbox item was not found", 404);
+      const attempts = Number(row.attempts);
+      const timestamp = now();
+      const status = ok ? "confirmed" : rejected ? "rejected" : attempts >= MAX_OUTBOX_ATTEMPTS ? "abandoned" : "retry_wait";
+      const nextAttemptAt = status === "retry_wait"
+        ? new Date(Date.now() + Math.min(30_000, 250 * (2 ** Math.min(attempts - 1, 7)))).toISOString()
+        : null;
+      const lastError = ok ? null : (errorMessage ?? (status === "abandoned"
+        ? "peer delivery failed; retry budget exhausted"
+        : "peer delivery failed")).slice(0, 256);
+      this.db.prepare("UPDATE outbox SET status = ?, next_attempt_at = ?, updated_at = ?, last_error = ? WHERE event_id = ?")
+        .run(status, nextAttemptAt, timestamp, lastError, eventId);
+      this.addChange(eventId, status === "retry_wait" ? "outbox_retry" : `outbox_${status}`);
+      this.commit();
+      return { eventId, peerId: String(row.peer_id), status, attempts, nextAttemptAt, ...(lastError ? { lastError } : {}) };
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* keep original */ }
+      if (error instanceof StoreError) throw error;
+      throw new StoreError("STORAGE_ERROR", "storage operation failed", 500);
+    }
   }
 }

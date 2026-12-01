@@ -18,9 +18,11 @@
 import {
   authorshipView,
   deriveActionState,
+  draftApprovalIssue,
   factViews,
   formatClock,
   isExpired,
+  isDraftSendable,
   presentationSummary,
   riskTone,
   type ActionState,
@@ -30,6 +32,7 @@ import {
   type FactDimension,
   type Intent,
   type Peer,
+  type Policy,
   type Progress,
   type Risk,
   type SendRecord,
@@ -132,10 +135,11 @@ const INTENT_COPY: Readonly<Record<Intent, string>> = {
   command: '指令',
 };
 
-const RISK_COPY: Readonly<Record<Risk, string>> = {
+const RISK_COPY: Readonly<Record<Policy['risk'], string>> = {
   low: '低',
   medium: '中',
   high: '高',
+  unknown: '未识别',
 };
 
 export function presentationLabel(token: string): string {
@@ -314,7 +318,7 @@ function decisionPanel(model: DetailModel, handlers: DetailHandlers): HTMLElemen
   const expired = isExpired(envelope, now);
 
   // Submission failed — say so plainly and offer the retry.
-  if (decision?.status === 'failed') {
+  if (decision?.status === 'failed' && pendingConfirm === null) {
     return h(
       'div',
       { class: 'decision', 'data-state': 'failed' },
@@ -323,6 +327,9 @@ function decisionPanel(model: DetailModel, handlers: DetailHandlers): HTMLElemen
         { class: 'decision__status', 'data-durability': 'failed' },
         h('div', { class: 'grow' }, bi('决定未提交', 'Decision not submitted'), h('p', { text: decision.error ?? '未知错误' })),
         h('button', { class: 'btn btn--primary', type: 'button', text: '重试', title: 'Retry', onclick: handlers.onRetryDecision }),
+        needsDecision && decision.intent === 'approve'
+          ? h('button', { class: 'btn btn--quiet', type: 'button', text: '拒绝…', onclick: () => handlers.onBeginDecision('reject') })
+          : null,
       ),
     );
   }
@@ -374,7 +381,9 @@ function decisionPanel(model: DetailModel, handlers: DetailHandlers): HTMLElemen
           { class: 'grow' },
           bi('无需你决定', 'No decision required'),
           h('p', {
-            text:
+            text: envelope.policy.requiresApproval && envelope.facts.decisionActionId === null
+              ? '此信封没有指定可提交的动作。'
+              :
               action === 'expired'
                 ? '策略已使该请求过期。'
                 : action === 'uncertain'
@@ -405,8 +414,8 @@ function decisionPanel(model: DetailModel, handlers: DetailHandlers): HTMLElemen
         h('p', {
           class: 'confirm__detail',
           text: approving
-            ? `将向本机节点提交一条批准回执，绑定事件 ${envelope.id}。提交完成前不会显示为已批准；此视图不提供撤销。`
-            : `将向本机节点提交一条拒绝回执，绑定事件 ${envelope.id}。拒绝后该动作成为终态。`,
+            ? `批准动作 ${envelope.facts.decisionActionId ?? '—'}，绑定事件 ${envelope.id}。节点将记录本地决定。`
+            : `拒绝动作 ${envelope.facts.decisionActionId ?? '—'}，绑定事件 ${envelope.id}。拒绝后该动作成为终态。`,
         }),
         h(
           'div',
@@ -460,6 +469,7 @@ export function detailView(model: DetailModel, handlers: DetailHandlers): HTMLEl
   const authorship = authorshipView(envelope.actor.kind);
   const presentation = presentationSummary(envelope.facts.devices);
   const action = deriveActionState(envelope, now);
+  const actionPlan = envelope.policy.action;
 
   const head = h(
     'header',
@@ -522,9 +532,28 @@ export function detailView(model: DetailModel, handlers: DetailHandlers): HTMLEl
       h('div', { class: 'row__label', text: '预算' }),
       h('div', {
         class: 'row__value',
-        text: `跳数 ≤ ${envelope.policy.hopLimit ?? '—'} · 扇出 ≤ ${envelope.policy.fanoutLimit ?? '—'}`,
+        text: `跳数 ≤ ${envelope.policy.hopLimit ?? '—'} · 扇出 ≤ ${envelope.policy.fanoutLimit ?? '—'} · 字节 ≤ ${envelope.policy.byteLimit ?? '—'}`,
       }),
     ),
+    actionPlan === null ? null : h(
+      'div',
+      { class: 'row' },
+      h('div', { class: 'row__label', text: '请求的能力' }),
+      h('div', { class: 'row__value' },
+        h('p', { class: 'tight', text: `${actionPlan.actionId} · ${actionPlan.capability}` }),
+        h('p', { class: 'tight', text: `目标 ${actionPlan.peerIds.join(', ')} · ${actionPlan.bytes} 字节` }),
+        h('p', { class: 'muted-line', text: '节点将核验绑定到此信封和动作的本地授权。' }),
+      ),
+    ),
+    envelope.policy.requiresApproval || envelope.policy.audience !== null ? h(
+      'div',
+      { class: 'row' },
+      h('div', { class: 'row__label', text: '声明的授权与受众' }),
+      h('div', { class: 'row__value' },
+        h('p', { class: 'tight', text: `授权者 ${envelope.policy.authority} · 受众 ${envelope.policy.audience ?? '未声明'}` }),
+        envelope.policy.version === null ? null : h('p', { class: 'tight', text: `策略版本 ${envelope.policy.version}` }),
+      ),
+    ) : null,
     h(
       'div',
       { class: 'row' },
@@ -610,7 +639,15 @@ export function detailView(model: DetailModel, handlers: DetailHandlers): HTMLEl
     h('p', { class: 'muted-line', text: '已读与确认是两个独立事实：标记已读不会确认，确认也不会改变动作状态。' }),
   );
 
-  return h('article', {}, head, facts, h('section', { class: 'section' }, h('h3', { class: 'section__title' }, bi('策略与来源', 'Policy and provenance')), policyRows), content, actions, decisionPanel(model, handlers));
+  const decisionAudit = envelope.facts.actionDecisions.length === 0 ? null : h(
+    'section',
+    { class: 'section' },
+    h('h3', { class: 'section__title' }, bi('节点决定记录', 'Node decision history')),
+    h('ul', {}, ...envelope.facts.actionDecisions.map((entry) => h('li', {
+      text: `${entry.actionId} · ${ACTION_COPY[entry.status]} · ${formatClock(entry.at, now)}`,
+    }))),
+  );
+  return h('article', {}, head, facts, h('section', { class: 'section' }, h('h3', { class: 'section__title' }, bi('策略与来源', 'Policy and provenance')), policyRows), content, actions, decisionPanel(model, handlers), decisionAudit);
 }
 
 const AUTHORSHIP_DETAIL: Readonly<Record<Envelope['actor']['kind'], { zh: string; en: string }>> = {
@@ -759,7 +796,8 @@ export function composeView(model: ComposeModel, handlers: ComposeHandlers): HTM
   });
   approvalInput.checked = draft.requiresApproval;
 
-  const sendable = draft.peerId.trim() !== '' && draft.title.trim() !== '' && !model.sending;
+  const sendable = isDraftSendable(draft) && !model.sending;
+  const approvalIssue = draftApprovalIssue(draft);
 
   return h(
     'section',
@@ -812,6 +850,7 @@ export function composeView(model: ComposeModel, handlers: ComposeHandlers): HTM
         approvalInput,
         h('span', {}, bi('需要接收方批准', 'Recipient approval required')),
       ),
+      approvalIssue === null ? null : h('p', { class: 'form__error', role: 'status', text: approvalIssue }),
       model.lastError === null
         ? null
         : h('p', { class: 'form__error', role: 'alert', text: `发送失败：${model.lastError}` }),

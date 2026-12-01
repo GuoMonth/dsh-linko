@@ -1,3 +1,4 @@
+import { checkApprovalPolicy, policyRecord as record, policyTimestamp, requestedActions, type LocalActionPolicy } from "./agent-policy.js";
 import type { ActionState, Envelope } from "./types.js";
 
 export type ActionDecision = "approved" | "rejected";
@@ -24,6 +25,7 @@ export interface ActionDecisionInput {
   deviceId: string;
   at: string;
   previous: ActionAttempt | null;
+  localPolicy?: LocalActionPolicy;
 }
 
 export type ActionDecisionResult =
@@ -31,10 +33,6 @@ export type ActionDecisionResult =
   | { ok: false; code: string; message: string };
 
 type JsonRecord = Record<string, unknown>;
-
-function record(value: unknown): JsonRecord | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as JsonRecord : null;
-}
 
 function canonical(value: unknown, depth = 0): string {
   if (depth > 32) throw new Error("identity value is too deep");
@@ -60,19 +58,6 @@ function firstDefined(...values: unknown[]): unknown {
   return values.find((value) => value !== undefined && value !== null) ?? null;
 }
 
-function strictTimestamp(value: unknown): number | null {
-  if (typeof value !== "string") return null;
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-](\d{2}):(\d{2}))$/.exec(value);
-  if (!match) return null;
-  const year = Number(match[1]); const month = Number(match[2]); const day = Number(match[3]);
-  const hour = Number(match[4]); const minute = Number(match[5]); const second = match[6] === undefined ? 0 : Number(match[6]);
-  const offsetHour = match[9] === undefined ? 0 : Number(match[9]); const offsetMinute = match[10] === undefined ? 0 : Number(match[10]);
-  const maxDay = month >= 1 && month <= 12 ? new Date(Date.UTC(year, month, 0)).getUTCDate() : 0;
-  if (day < 1 || day > maxDay || hour > 23 || minute > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59) return null;
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? timestamp : null;
-}
-
 /**
  * Extract the identity dimensions that the current node can persist. Missing
  * protocol fields remain null and are documented as deferred until signed
@@ -95,21 +80,6 @@ export function actionBinding(envelope: Envelope, eventDigest: string, actionId:
   };
 }
 
-function availableActions(envelope: Envelope): string[] {
-  const semantic = record(envelope.semantic);
-  if (!Array.isArray(semantic?.availableActions)) return [];
-  return semantic.availableActions.filter((value): value is string => typeof value === "string" && value.length > 0);
-}
-
-function expiry(envelope: Envelope): { value: string | null; timestamp: number | null; error?: string } {
-  const policy = record(envelope.policy);
-  const value = policy?.expiresAt;
-  if (value === undefined || value === null) return { value: null, timestamp: null };
-  if (typeof value !== "string" || value.length === 0) return { value: null, timestamp: null, error: "policy expiresAt must be an ISO timestamp or null" };
-  const timestamp = strictTimestamp(value);
-  return timestamp === null ? { value: null, timestamp: null, error: "policy expiresAt must be an ISO timestamp or null" } : { value, timestamp };
-}
-
 function sameBinding(left: ActionBinding, right: ActionBinding): boolean {
   return left.eventDigest === right.eventDigest
     && left.actionId === right.actionId
@@ -124,19 +94,11 @@ function sameBinding(left: ActionBinding, right: ActionBinding): boolean {
  * clock or storage side effects; callers provide the evaluation instant.
  */
 export function reduceActionDecision(input: ActionDecisionInput): ActionDecisionResult {
-  const policy = record(input.envelope.policy);
-  const requiresApproval = policy?.requiresApproval === true;
-  const actions = availableActions(input.envelope);
-  if (!actions.includes(input.actionId)) return { ok: false, code: "ACTION_NOT_REQUESTED", message: "action is not requested by this envelope" };
-
-  const expiration = expiry(input.envelope);
-  if (expiration.error) return { ok: false, code: "POLICY_INVALID_EXPIRY", message: expiration.error };
-  const evaluatedAt = strictTimestamp(input.at);
-  if (evaluatedAt === null) return { ok: false, code: "INVALID_INPUT", message: "decision timestamp is invalid" };
-  if (input.decision === "approved" && !requiresApproval) return { ok: false, code: "APPROVAL_NOT_REQUIRED", message: "approval requires policy.requiresApproval=true" };
-  if (input.decision === "approved" && expiration.timestamp !== null && evaluatedAt >= expiration.timestamp) {
-    return { ok: false, code: "APPROVAL_EXPIRED", message: "the envelope approval window has expired" };
+  if (!requestedActions(input.envelope).includes(input.actionId)) {
+    return { ok: false, code: "ACTION_NOT_REQUESTED", message: "action is not requested by this envelope" };
   }
+  const evaluatedAt = policyTimestamp(input.at);
+  if (evaluatedAt === null) return { ok: false, code: "INVALID_INPUT", message: "decision timestamp is invalid" };
 
   const binding = actionBinding(input.envelope, input.eventDigest, input.actionId, input.deviceId);
   if (input.previous !== null) {
@@ -169,6 +131,22 @@ export function reduceActionDecision(input: ActionDecisionInput): ActionDecision
       || (stored.deviceId !== "" && stored.deviceId !== binding.deviceId)) {
       return { ok: false, code: "ACTION_IDENTITY_MISMATCH", message: "action decision identity does not match the requested action" };
     }
+  }
+  if (input.decision === "approved") {
+    const policy = record(input.envelope.policy);
+    if (policy?.requiresApproval !== true) {
+      return { ok: false, code: "APPROVAL_NOT_REQUIRED", message: "approval requires policy.requiresApproval=true" };
+    }
+    const declaredExpiry = policy.expiresAt;
+    const expiresAt = policyTimestamp(declaredExpiry);
+    if (declaredExpiry !== undefined && declaredExpiry !== null && expiresAt === null) {
+      return { ok: false, code: "POLICY_INVALID_EXPIRY", message: "policy expiresAt must be an ISO timestamp or null" };
+    }
+    if (expiresAt !== null && evaluatedAt >= expiresAt) {
+      return { ok: false, code: "APPROVAL_EXPIRED", message: "the envelope approval window has expired" };
+    }
+    const failure = checkApprovalPolicy(input.envelope, input.actionId, evaluatedAt, expiresAt, input.localPolicy);
+    if (failure) return { ok: false, ...failure };
   }
   return { ok: true, duplicate: false, status: input.decision, binding };
 }

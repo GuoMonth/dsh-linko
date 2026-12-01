@@ -349,10 +349,16 @@ export async function postReceipt(
     : {};
   const wire = record['event'];
   const parsed = parseEnvelopeBatch({ events: [wire] });
+  const envelope = parsed.envelopes[0] ?? null;
+  if ((receipt.state === 'approved' || receipt.state === 'rejected')
+    && (envelope?.id !== receipt.eventId || record['state'] !== receipt.state
+      || (receipt.actionId !== undefined && record['actionId'] !== receipt.actionId))) {
+    return { ok: false, code: 'receipt-mismatch', detail: '节点回执与提交的事件、动作或决定不匹配', status: 200 };
+  }
   return {
     ok: true,
     value: {
-      envelope: parsed.envelopes[0] ?? null,
+      envelope,
       state: typeof record['state'] === 'string' ? record['state'] : receipt.state,
     },
   };

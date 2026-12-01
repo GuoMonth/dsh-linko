@@ -15,6 +15,7 @@ import type {
   LinkoDraft,
   LinkoEvent,
   ReplyInput,
+  ScopedAskAction,
 } from "./types.js";
 
 const DEFAULT_AGENT_ID = "agent:linko-bridge";
@@ -68,6 +69,22 @@ function titleFrom(event: LinkoEvent): string {
   return cover !== undefined && typeof cover.title === "string" && cover.title.length > 0 ? cover.title : "Linko request";
 }
 
+function scopedAskAction(input: unknown): ScopedAskAction | undefined {
+  if (input === undefined) return undefined;
+  const action = inputObject(input, "scoped action");
+  const { actionId, capability, bytes, fanoutLimit, byteLimit } = action;
+  const peerIds = strings(action.peerIds, "action.peerIds");
+  const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  if (typeof actionId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,255}$/.test(actionId)
+    || (capability !== "peer.send" && capability !== "context.share" && capability !== "agent.delegate")
+    || peerIds.length === 0 || peerIds.length > 8 || new Set(peerIds).size !== peerIds.length
+    || peerIds.some((peer) => peer.length > 256)
+    || !count(bytes) || !count(fanoutLimit) || !count(byteLimit)) {
+    throw new TypeError("scoped action must name a capability, distinct peers, and non-negative byte and fan-out budgets");
+  }
+  return { actionId, capability, peerIds, bytes, fanoutLimit, byteLimit };
+}
+
 function askEnvelope(input: AskInput): Record<string, unknown> {
   const title = text(input.title, "title");
   const body = text(input.body, "body");
@@ -78,6 +95,17 @@ function askEnvelope(input: AskInput): Record<string, unknown> {
   const contextRefs = strings(input.contextRefs, "contextRefs");
   const expiresAt = input.expiresAt === undefined ? null : input.expiresAt;
   if (expiresAt !== null && typeof expiresAt !== "string") throw new TypeError("expiresAt must be an ISO string or null");
+  const scoped = scopedAskAction(input.action);
+  if (scoped && (!requiresApproval || !expiresAt)) throw new TypeError("scoped action requires human approval and an expiry");
+  const intent = scoped?.capability === "agent.delegate" ? "delegate" : "request";
+  const availableActions = scoped
+    ? [scoped.actionId]
+    : requiresApproval ? ["approve", "reject", "inspect"] : ["inspect"];
+  const policy: Record<string, unknown> = { risk: requiresApproval ? "medium" : "low", requiresApproval, expiresAt };
+  if (scoped) {
+    const { fanoutLimit, byteLimit, ...action } = scoped;
+    Object.assign(policy, { risk: "high", fanoutLimit, byteLimit, action });
+  }
   return {
     kind: "collaboration.request",
     cover: {
@@ -86,8 +114,8 @@ function askEnvelope(input: AskInput): Record<string, unknown> {
       actor: agentActor(agentId, delegatedBy),
       status: requiresApproval ? "needs-human-approval" : "informational",
     },
-    semantic: { intent: "request", contextRefs, availableActions: requiresApproval ? ["approve", "reject", "inspect"] : ["inspect"] },
-    policy: { risk: requiresApproval ? "medium" : "low", requiresApproval, expiresAt },
+    semantic: { intent, contextRefs, availableActions },
+    policy,
     inlineBody: body,
   };
 }

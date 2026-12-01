@@ -63,6 +63,13 @@ local record, so it survives a reload; corrupt or older-than-30-day records are
 pruned on load, and the ledger is capped at 128 entries. This bounded cleanup
 cannot change the envelope, its authorship, or any node-owned action fact.
 
+The detail panel shows the declared capability, paired destinations, and byte
+and fan-out bounds for a scoped action. Approve and reject use the same selected
+action ID. A reload turns an unresolved submission into a retryable result
+with the original action ID. The panel shows up to six recent committed
+decisions from the node independently of this browser's submission history.
+Confirmation dialogs can be cancelled and local dismissals can be restored.
+
 ## Composing and sending
 
 Compose builds a `message.human` envelope from the draft, adds a fresh `nonce`,
@@ -130,8 +137,7 @@ support falls back to REST polling. `pagehide` closes the socket and pauses work
   one primary button, and "下一个待决" leads to the next item that genuinely
   needs a person.
 - **Low-friction safe choice.** Dismissing is one click and stays local.
-  Deciding costs a deliberate second step, because it is the one that grants or
-  removes authority.
+  Deciding requires a deliberate confirmation for the exact action.
 - **Visible progress.** The masthead counts decided, open and dismissed items and
   draws them as a bar; dismissing is shown separately rather than counted as
   progress, because it is not a decision.

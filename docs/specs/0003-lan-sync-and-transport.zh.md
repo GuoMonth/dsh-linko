@@ -44,6 +44,8 @@ GET  /v1/peer/live            （仅 Peer 监听器上的 WSS 升级）
 
 `/v1/send` 在同一事务中提交本地信封和出站队列。重试必须复用 `clientId` 与 `commandId`；接收方以至少一次方式保存同一事件身份，并在适当时返回 duplicate。发送方有有限的重试预算，耗尽后显示 `abandoned`，不会无限重试；显式使用新的 command 可以让同一事件重新排队。Peer 监听器不提供本地管理路由，要求配置的 Bearer 密钥；发送方检查配置的证书指纹。本地管理监听器保持在回环地址。Peer 目录只暴露标签，不暴露密钥。
 
+HTTPS Peer 投递在接收事务提交后返回 `{ eventId, delivery: "confirmed", duplicate }`。接收节点通过回环 API 提供投影和动作记录。
+
 token 过期或日志纪元变化触发明确、有界的快照加增量恢复。协议不兼容返回版本错误；快照不能修复协议不兼容。缺依赖进入有界待处理状态。见[数据与状态](0005-state-and-storage.zh.md)。
 
 ## WSS 在线实时会话

@@ -17,6 +17,7 @@ const paired = [
   'docs/specs/0004-group-chat-and-e2ee.md',
   'docs/specs/0005-state-and-storage.md',
   'docs/specs/0007-group-membership-state-machine.md',
+  'docs/specs/0008-action-policy-boundary.md',
   'docs/review.md',
   'packages/web/DESIGN.md',
   'packages/node/README.md',
@@ -32,7 +33,8 @@ const paired = [
   'docs/decisions/0008-minimal-kernel-and-verification.md',
   'docs/decisions/0009-deterministic-group-membership-reducer.md',
   'docs/decisions/0010-wss-live-session-and-recovery.md',
-  'docs/decisions/0011-paired-certificate-lifecycle.md'
+  'docs/decisions/0011-paired-certificate-lifecycle.md',
+  'docs/decisions/0012-local-agent-approval-policy.md'
 ];
 
 const missing = [];

@@ -534,6 +534,54 @@ async function main() {
     check('a failed decision is not shown as approved', !allText(failedDetail).includes('已记录：批准'));
   }
 
+  section('Scoped decisions keep the exact action across confirmation and retry');
+  const scopedWire = {
+    id: 'sha256:scoped',
+    cover: { title: 'Scoped request', actor: { kind: 'agent-autonomous', id: 'agent:fixture' } },
+    semantic: { intent: 'request', availableActions: ['review', 'share-summary'] },
+    policy: {
+      risk: 'high', requiresApproval: true, expiresAt: NOW + 60_000, fanoutLimit: 1, byteLimit: 4096,
+      action: { actionId: 'share-summary', capability: 'context.share', peerIds: ['peer:review'], bytes: 64 },
+      authority: { principalId: 'person:owner' }, audience: 'team:review', version: 2,
+    },
+    facts: { action: 'requested', decisionActionId: 'share-summary' },
+  };
+  const scopedEnvelope = model.parseEnvelope(scopedWire);
+  check('the target action and byte budget survive parsing', scopedEnvelope?.facts.decisionActionId === 'share-summary'
+    && scopedEnvelope.policy.byteLimit === 4096);
+  const scopedRecord = model.recordDecision({}, 'sha256:scoped', 'approve', NOW, 'share-summary');
+  const restored = model.currentDecision(model.restoreDecisions(scopedRecord.ledger), 'sha256:scoped');
+  check('reload keeps the action id and makes an uncertain submission retryable', restored?.actionId === 'share-summary'
+    && restored.status === 'failed');
+  if (scopedEnvelope !== null) {
+    const handlers = { onBeginDecision() {}, onConfirmDecision() {}, onCancelConfirm() {}, onRetryDecision() {}, onDismiss() {}, onUndismiss() {}, onMarkRead() {}, onAcknowledge() {}, onReply() {} };
+    const scopedDetail = render.detailView({
+      envelope: scopedEnvelope, decision: null, needsDecision: true, dismissed: false, pendingConfirm: 'approve',
+      parentTitle: null, now: NOW,
+    }, handlers);
+    const scopeText = allText(scopedDetail);
+    check('confirmation shows the exact action, capability, destination, and bytes', scopeText.includes('批准动作 share-summary')
+      && scopeText.includes('context.share') && scopeText.includes('peer:review') && scopeText.includes('64 字节'));
+    check('declared authority, audience and version are visible during review', scopeText.includes('person:owner')
+      && scopeText.includes('team:review') && scopeText.includes('策略版本 2'));
+    const withAudit = model.parseEnvelope({ ...scopedWire, facts: {
+      action: 'approved', decisionActionId: 'share-summary',
+      actionDecisions: [{ actionId: 'share-summary', status: 'approved', at: NOW }],
+    } });
+    const auditDetail = render.detailView({
+      envelope: withAudit, decision: null, needsDecision: false, dismissed: false, pendingConfirm: null,
+      parentTitle: null, now: NOW,
+    }, handlers);
+    check('a browser without local submission history shows the node audit', allText(auditDetail).includes('share-summary · 已批准'));
+  }
+  globalThis.fetch = async () => new Response(JSON.stringify({ state: 'approved', actionId: 'another-action', event: scopedWire }));
+  try {
+    const wrongReceipt = await api.postReceipt('http://127.0.0.1:1', {
+      eventId: 'sha256:scoped', actionId: 'share-summary', state: 'approved',
+    });
+    check('an HTTP success for another action does not confirm the decision', !wrongReceipt.ok && wrongReceipt.code === 'receipt-mismatch');
+  } finally { globalThis.fetch = realFetch; }
+
   section('Compose view');
   const composeText = allText(
     render.composeView(

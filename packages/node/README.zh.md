@@ -70,3 +70,24 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 `pnpm node:recovery-smoke` 会用临时 SQLite 数据库和自签名 HTTPS Peer 启动两个真实节点进程。它在接收节点持久化事件、尚未返回确认时强制结束发送节点，随后重启并检查 outbox 重试以及对端仍只有一条事件；同时重启接收节点，在一次已读变化后从原游标继续拉取，并检查两个节点收敛到同一组事件。fixture 只使用默认未设置的 `LINKO_TEST_PEER_ACK_DELAY_MS`，用于把强制退出边界稳定地放在对端持久化之后。
 
 `pnpm node:peer-recovery-smoke` 运行 WSS 配置档，并覆盖接收进程提交前被暂停、从 REST 检查点续传和保留配对身份更换对端地址。
+
+## 本地能力授权
+
+在收件箱中核对确切请求，包括事件 ID、动作 ID、能力、Peer 范围和字节数。允许批准时，在仅所有者可读的 JSON 文件中添加授权，例如 `.linko/action-policy.json`。将示例中的事件 ID、Peer 和过期时间换成该请求对应的值。
+
+```json
+{
+  "grants": [
+    {
+      "eventId": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "actionId": "share-summary",
+      "capability": "context.share",
+      "peerIds": ["peer:review"],
+      "maxBytes": 4096,
+      "expiresAt": "2030-01-01T13:00:00Z"
+    }
+  ]
+}
+```
+
+将文件权限设为 `0600`，并用 `LINKO_ACTION_POLICY_FILE=.linko/action-policy.json` 启动节点。文件最多容纳 256 条授权，节点在启动时加载。撤销授权时移除对应记录并重启。过期和撤销会阻止新的批准，并保留先前审计记录。 [策略规格](../../docs/specs/0008-action-policy-boundary.zh.md)
