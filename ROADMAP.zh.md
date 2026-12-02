@@ -60,17 +60,18 @@
 
 ## 阶段 4a——基于事件日志的群聊
 
-双设备原型已合并到主分支。三节点投递已通过容器测试。阶段 4a 正在推进。 [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [群聊投递](docs/specs/0004-group-chat-and-e2ee.zh.md#配对群聊投递原型) · [ADR 0014](docs/decisions/0014-per-recipient-outbox.zh.md)
+双设备原型和三节点逐收件方投递已合并到主分支。阶段 4a 正在推进。 [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [PR #6](https://github.com/GuoMonth/dsh-linko/pull/6) · [主分支 CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46607481387)
 
 ### 已实现与验证
 
-- 操作者在各节点分别导入相同的签名成员提交。成员状态机强制 500 个活跃主体上限，每个主体允许一台活跃设备。每条群帖为各远端收件方分别提交 outbox 任务。已读状态留在本地。
+- 成员状态机强制 500 个活跃主体上限，每个主体允许一台活跃设备。每条群帖为各远端收件方分别提交 outbox 任务。已读状态留在本地。
 - `pnpm node:group-pair-smoke` 已在主分支的 Node.js 24.22.3 验证线通过。测试覆盖双向投递、HTTPS 回退、断网与进程暂停后的恢复，以及收件节点持久提交后崩溃。重试后 REST 追赶只返回一条入箱消息。发送节点观察到成员移除后停止待投递任务。 [主分支 CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46600781375)
 - `pnpm node:group-fanout-smoke` 验证一个收件方暂停时，在线端仍能确认。发送节点重启后，已确认的任务保持完成，未确认的任务按原事件 ID 追赶并只入箱一次。
+- `pnpm node:group-catchup-smoke` 选用一个显式配对节点作为签名成员提交来源。三个容器从空名单启动，验证断线后补齐提交，并在重启后使用恢复的成员版本投递。来源拒绝已移除设备的历史补取请求，即使该设备仍持有有效配对凭据。其余成员仍可补齐提交并接收新群帖。 [ADR 0015](docs/decisions/0015-signed-membership-catchup.zh.md)
 
 ### 下一步
 
-- 定义节点如何补取缺失的签名成员提交，再实现自动分发。任何可选的共享回执都应限定覆盖范围与数量，并通过单播发送。
+- 任何可选的共享回执都应限定覆盖范围与数量，并通过单播发送。
 - 在测量最大规模前，为超出节点待投递任务预算的成员名单设计有界分批投递。
 
 ### 剩余发布验收
@@ -80,7 +81,7 @@
 
 ## 阶段 4b——消息层 E2EE
 
-计划中。
+离线实验用 OpenMLS 0.9.2 验证了序列化 Welcome、补齐缺失纪元提交、成员移除、拒绝旧纪元消息，以及用新密钥重新加入。 [离线实验](experiments/mls-offline/README.zh.md)
 
 - 评估成熟的异步群协议，MLS 是候选。
 - 集成前定义密钥纪元提交、离线追赶、旧发送者、移除、重新加入、备份和用户可见的密钥恢复。
@@ -90,9 +91,9 @@
 
 ## 阶段 5——发现与有界交换
 
-后续计划。
+IPv4 发现原型使用 Rust `mdns-sd` 公布和浏览服务。两个隔离网桥上的三个容器验证双网卡节点只在指定网桥公布和浏览。用例覆盖非信任提示、空 Peer 目录和服务撤回。使用 `pnpm node:discovery-smoke` 运行。 [ADR 0016](docs/decisions/0016-lan-discovery-hints.zh.md)
 
-- 增加可选 mDNS/DNS-SD 发现提示、配置的 rendezvous 和有界 Peer 交换；提示不授予信任，也不携带消息正文。
+- 对可选 mDNS/DNS-SD 提示进行实地验证。配置式 rendezvous 和有界 Peer 交换仍在计划中。
 - 分开发现、查询扩展和反熵预算；不增加应用层路由器或正文洪泛。
 - 将 1 万至 2 万局域网参与者作为测量目标，不作为已支持容量声明。
 

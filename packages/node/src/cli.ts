@@ -18,18 +18,33 @@ const groupProfiles = process.env.LINKO_GROUPS_FILE ? readGroupProfiles(process.
 const groupSigningKey = process.env.LINKO_GROUP_SIGNING_KEY ? readGroupSigningKey(process.env.LINKO_GROUP_SIGNING_KEY) : undefined;
 const store = new NodeStore({ peers, actionGrants, groupProfiles, groupSigningKey });
 const peerWss = process.env.LINKO_PEER_WSS !== "0";
-const localServer = createNodeServer({ store, peerWss });
 const keyPath = process.env.LINKO_TLS_KEY;
 const certPath = process.env.LINKO_TLS_CERT;
 if ((keyPath && !certPath) || (!keyPath && certPath)) throw new Error("LINKO_TLS_KEY and LINKO_TLS_CERT must be provided together");
+const discoverySetting = process.env.LINKO_DISCOVERY_INTERFACE;
+const discovery = discoverySetting === undefined ? undefined : await import("./discovery.js").then(({ discoveryInterface, LanDiscovery }) => {
+  const link = discoveryInterface(discoverySetting);
+  if (!keyPath || !certPath || (peerHost !== "0.0.0.0" && peerHost !== link.address)) {
+    throw new Error("discovery requires the TLS peer listener on the selected IPv4 interface");
+  }
+  return new LanDiscovery(link, process.env.LINKO_DISCOVERY_HELPER);
+});
+const localServer = createNodeServer({ store, peerWss, discovery });
 const peerServer = keyPath && certPath ? createPeerServer({ store, peerWss, tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) } }) : null;
 
 let closed = false;
 function shutdown(): void {
   if (closed) return;
   closed = true;
+  const discoveryStopped = discovery?.close() ?? Promise.resolve();
   let remaining = peerServer ? 2 : 1;
-  const done = () => { remaining -= 1; if (remaining <= 0) { store.close(); process.exit(0); } };
+  const done = () => {
+    remaining -= 1;
+    if (remaining === 0) {
+      store.close();
+      void discoveryStopped.then(() => process.exit(0));
+    }
+  };
   localServer.close(done);
   peerServer?.close(done);
 }
@@ -41,6 +56,7 @@ localServer.listen(localPort, localHost, () => {
     const address = peerServer.address();
     const actualPort = typeof address === "object" && address ? address.port : peerPort;
     console.log(`Linko peer listener on https://${peerHost}:${actualPort}${peerWss ? " with WSS" : ""}`);
+    discovery?.start(actualPort);
   });
   else console.log("Peer HTTPS listener disabled; set LINKO_TLS_KEY and LINKO_TLS_CERT to enable paired transport.");
   console.log("REST cursor sync and the durable outbox provide recovery.");

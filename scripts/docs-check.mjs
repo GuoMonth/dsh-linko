@@ -36,7 +36,10 @@ const paired = [
   'docs/decisions/0011-paired-certificate-lifecycle.md',
   'docs/decisions/0012-local-agent-approval-policy.md',
   'docs/decisions/0013-paired-group-delivery.md',
-  'docs/decisions/0014-per-recipient-outbox.md'
+  'docs/decisions/0014-per-recipient-outbox.md',
+  'docs/decisions/0015-signed-membership-catchup.md',
+  'docs/decisions/0016-lan-discovery-hints.md',
+  'experiments/mls-offline/README.md'
 ];
 
 const missing = [];

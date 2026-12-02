@@ -60,17 +60,18 @@ Acceptance evidence comes from `pnpm test`, `pnpm contract:smoke`, `pnpm bridge:
 
 ## Phase 4a — Groups over the event log
 
-The two-device prototype landed on main. Three-node delivery has passed the container fixture. Phase 4a is in progress. [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [Group delivery](docs/specs/0004-group-chat-and-e2ee.md#paired-group-delivery-prototype) · [ADR 0014](docs/decisions/0014-per-recipient-outbox.md)
+The two-device prototype and per-recipient three-node delivery landed on main. Phase 4a is in progress. [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [PR #6](https://github.com/GuoMonth/dsh-linko/pull/6) · [Main branch CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46607481387)
 
 ### Implemented and verified
 
-- Operators import the same signed membership commits at each node. The reducer applies the 500-active-principal cap and one active device per principal. Each post commits one outbox job per remote recipient. Read state stays local.
+- The reducer applies the 500-active-principal cap and one active device per principal. Each post commits one outbox job per remote recipient. Read state stays local.
 - `pnpm node:group-pair-smoke` passed in the Node.js 24.22.3 job on main. It verifies bidirectional delivery, HTTPS fallback, recovery after network disconnect and process pause, and a receiver crash after durable commit. REST catch-up returns one inbox item after retries. An observed member removal stops queued delivery. [Main branch CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46600781375)
 - `pnpm node:group-fanout-smoke` verifies that an online recipient confirms while another recipient is paused. After sender restart, the confirmed job stays complete and the restarted attempt catches up once on the original event ID.
+- `pnpm node:group-catchup-smoke` uses one explicitly paired source for signed membership. Three containers bootstrap, recover missed commits after disconnection, and deliver at the recovered head after restart. The source rejects a paired device's history request after removal, and the remaining member still catches up and receives new posts. [ADR 0015](docs/decisions/0015-signed-membership-catchup.md)
 
 ### Next
 
-- Define how nodes obtain missing signed membership commits before automating their distribution. Scope and bound any optional shared receipts and send them by unicast.
+- Scope and bound any optional shared receipts and send them by unicast.
 - Design bounded delivery batches for rosters that exceed the node's pending-job budget before measuring the largest profiles.
 
 ### Remaining release acceptance
@@ -80,7 +81,7 @@ The two-device prototype landed on main. Three-node delivery has passed the cont
 
 ## Phase 4b — Message-layer E2EE
 
-Planned.
+The offline experiment uses OpenMLS 0.9.2 to exercise serialized Welcome, missed epoch commits, removal, rejection of old-epoch messages, and rejoin with fresh keys. [Offline experiment](experiments/mls-offline/README.md)
 
 - Evaluate an established asynchronous group protocol, with MLS as a candidate.
 - Define epoch commits, offline catch-up, stale-sender behavior, removal, rejoin, backup, and user-visible key recovery before integration.
@@ -90,9 +91,9 @@ Exit evidence: group content is not claimed as E2EE until key lifecycle, removal
 
 ## Phase 5 — Discovery and bounded exchange
 
-Planned later.
+The IPv4 discovery prototype uses Rust `mdns-sd` for service publication and browsing. Three containers on two isolated bridges verify that a node with two interfaces publishes and browses on the selected bridge. The test checks untrusted hints, empty peer directories, and service withdrawal. Run it with `pnpm node:discovery-smoke`. [ADR 0016](docs/decisions/0016-lan-discovery-hints.md)
 
-- Add optional mDNS/DNS-SD discovery hints, configured rendezvous, and bounded peer exchange; hints never grant trust or carry message bodies.
+- Extend the optional mDNS/DNS-SD hints with field validation. Configured rendezvous and bounded peer exchange remain planned.
 - Keep discovery, query expansion, and anti-entropy budgets separate; add no application-layer router or payload flooding.
 - Treat the 10,000–20,000 LAN participant envelope as a measurement target, not a supported capacity claim.
 

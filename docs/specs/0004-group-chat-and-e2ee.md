@@ -38,6 +38,12 @@ The signed audience names the group. An optional expiry applies to new posts at 
 
 `GET /v1/outbox?eventId=…` lists the local delivery job for each recipient of the event. Confirmation and retry apply to each job independently. The event shows aggregate `confirmed` when all jobs are confirmed. Pending jobs take precedence in the order `sending`, `retry_wait`, then `queued`. Once all jobs settle, `rejected` takes precedence over `abandoned`. The worker starts up to four deliveries at once, with at most one per peer. [ADR 0014](../decisions/0014-per-recipient-outbox.md)
 
+## Signed membership catch-up
+
+A group can name one explicitly paired `membershipSourcePeerId` in its local profile. Without a source, operators import every commit locally. With a source, the node pulls from its durable accepted head over authenticated, certificate-pinned HTTPS. A source serves only while it and the requester are active, provisioned group devices. Current members can receive the signed membership history needed to validate the chain, including prior roster changes. Group posts, read state, and key material stay outside this route.
+
+`POST /v1/peer/group-commits` takes `groupId`, `sequence`, and `headHash`. Sequence zero requires a null head. A source returns up to eight accepted successors in `commits`. A source behind the requester returns an empty page. If their hashes diverge at the requested sequence, the source sends its signed commit at that sequence for local conflict verification. Blocked sources stop serving and blocked recipients stop pulling. The client verifies every signature and uses the same SQLite import as the operator route. An unavailable source leaves local state intact. The worker uses one request at a time with bounded retry delay. [ADR 0015](../decisions/0015-signed-membership-catchup.md)
+
 ## Encryption decision gate
 
 Authenticated TLS sessions are not message-layer E2EE. A transport-only group prototype must be labeled as such and is not the protected-content release. Non-recipient storage must receive only ciphertext. Meaningful cover text, body, and human surface need the same audience protection; routing metadata remains visible.

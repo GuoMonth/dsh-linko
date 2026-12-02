@@ -3,9 +3,11 @@ import { createServer as createHttpsServer, type Server as HttpsServer } from "n
 import { NodeStore, StoreError, type NodeStoreOptions, type PendingOutbox } from "./store.js";
 import { decisionActionId } from "./agent-policy.js";
 import { hasGroupScope } from "./group-membership.js";
+import type { LanDiscovery } from "./discovery.js";
 import { LiveHub } from "./live.js";
+import { startMembershipCatchup } from "./membership-catchup.js";
 import { attachPeerLive, PeerLiveSender } from "./peer-live.js";
-import { authenticatePeer, createPeerDelivery, deliverOverHttps, DIRECT_DELIVERY_PATH, GROUP_DELIVERY_PATH, peerReceiptDelayMs, readJsonBody as readBody, record } from "./peer-transport.js";
+import { authenticatePeer, createPeerDelivery, deliverOverHttps, DIRECT_DELIVERY_PATH, GROUP_COMMITS_PATH, GROUP_DELIVERY_PATH, peerReceiptDelayMs, readJsonBody as readBody, record } from "./peer-transport.js";
 
 export { isPeerCertificateValid } from "./peer-transport.js";
 
@@ -17,6 +19,7 @@ export interface NodeServerOptions extends NodeStoreOptions {
   /** Enable the advisory local live channel. REST remains the recovery path. */
   websocket?: boolean;
   peerWss?: boolean;
+  discovery?: LanDiscovery | undefined;
 }
 
 function json(res: ServerResponse, status: number, value: unknown, origin?: string, allowedOrigins: readonly string[] = []): void {
@@ -72,14 +75,19 @@ function mutationContentType(req: IncomingMessage): void {
   if (mediaType.trim().toLowerCase() !== "application/json") throw new StoreError("INVALID_CONTENT_TYPE", "mutations require application/json", 415);
 }
 
-async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore, allowedOrigins: readonly string[], peerOnly: boolean, liveHub?: LiveHub): Promise<void> {
+async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore, allowedOrigins: readonly string[], peerOnly: boolean, liveHub?: LiveHub, discovery?: LanDiscovery): Promise<void> {
   if (peerOnly) {
     const path = req.url?.split("?", 1)[0];
-    if (req.method !== "POST" || (path !== DIRECT_DELIVERY_PATH && path !== GROUP_DELIVERY_PATH)) {
+    if (req.method !== "POST" || (path !== DIRECT_DELIVERY_PATH && path !== GROUP_DELIVERY_PATH && path !== GROUP_COMMITS_PATH)) {
       json(res, 404, { error: { code: "NOT_FOUND", message: "peer route not found" } }); return;
     }
     mutationContentType(req);
     const peer = authenticatePeer(store, req.headers.authorization);
+    if (path === GROUP_COMMITS_PATH) {
+      const cursor = await readBody(req, 4096);
+      json(res, 200, store.groups.serveCommits(cursor, store.nodeId, peer.peerId));
+      return;
+    }
     const body = await readBody(req);
     const input = record(body);
     const grouped = path === GROUP_DELIVERY_PATH;
@@ -114,6 +122,9 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
     json(res, 200, info, origin, allowedOrigins); return;
   }
   if (req.method === "GET" && url.pathname === "/v1/peers") { json(res, 200, { peers: store.peers() }, origin, allowedOrigins); return; }
+  if (req.method === "GET" && url.pathname === "/v1/discovery") {
+    json(res, 200, discovery?.snapshot() ?? { active: false, hints: [] }, origin, allowedOrigins); return;
+  }
   if (req.method === "GET" && url.pathname === "/v1/groups/membership") {
     json(res, 200, store.groups.inspect(url.searchParams.get("groupId")), origin, allowedOrigins); return;
   }
@@ -224,13 +235,15 @@ export function createNodeServer(options: NodeServerOptions = {}): Server {
   const store = options.store ?? new NodeStore(options);
   const allowedOrigins = options.allowedOrigins ?? (process.env.LINKO_ALLOWED_ORIGINS?.split(",").map((value) => value.trim()).filter(Boolean) ?? ["http://127.0.0.1:4173", "http://localhost:4173"]);
   const liveHub = options.websocket === false ? undefined : new LiveHub({ allowedOrigins, hostAllowed: localHostAllowed, nodeInfo: () => ({ nodeId: store.nodeId, logEpoch: store.logEpoch }) });
-  const server = createServer((req, res) => { route(req, res, store, allowedOrigins, false, liveHub).catch((error: unknown) => errorResponse(res, error, typeof req.headers.origin === "string" ? req.headers.origin : undefined, allowedOrigins)); });
+  const server = createServer((req, res) => { route(req, res, store, allowedOrigins, false, liveHub, options.discovery).catch((error: unknown) => errorResponse(res, error, typeof req.headers.origin === "string" ? req.headers.origin : undefined, allowedOrigins)); });
   liveHub?.attach(server);
   const unsubscribe = liveHub ? store.onCommit(() => liveHub.notify()) : () => {};
   const stopDelivery = startDeliveryWorker(store, options.peerWss !== false);
+  const stopCatchup = startMembershipCatchup(store);
   const close = server.close.bind(server);
   server.close = (callback) => {
     stopDelivery();
+    stopCatchup();
     unsubscribe();
     liveHub?.close();
     return close(callback);

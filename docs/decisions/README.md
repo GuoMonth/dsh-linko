@@ -18,3 +18,5 @@ Decision records capture choices that affect the product boundary, protocol, or 
 - [0012 Local approval policy for scoped Agent actions](0012-local-agent-approval-policy.md)
 - [0013 Paired group delivery](0013-paired-group-delivery.md)
 - [0014 Per-recipient group delivery jobs](0014-per-recipient-outbox.md)
+- [0015 Signed membership catch-up](0015-signed-membership-catchup.md)
+- [0016 LAN discovery hints](0016-lan-discovery-hints.md)
