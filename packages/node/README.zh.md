@@ -105,7 +105,9 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 | `remove` | 协调者应用新接受的签名移除并获得 `commit`。 |
 | `apply` | 存续设备接受新名单后应用 `commit` 并获得 `epoch`。 |
 | `encrypt` | 提供至多 64 KiB 的 JSON `content`，原样将返回的 `envelope` 提交到 `POST /v1/groups/send`。投递重试时复用封包和命令 ID。 |
-| `open` | 提供 `operation` 和收件 `eventId`。在当前纪元打开一次，返回 `content`。 |
+| `open` | 提供 `operation` 和收件 `eventId`。当前纪元返回 `content`。15 分钟内可用同一 ID 重试。 |
+
+打开已收群帖时，将 `LINKO_MLS_READ_KEY_FILE` 指向与 `mls.sqlite` 分开保存的私有 32 字节密钥文件。新安装时可在仅所有者可访问的目录中用 `(umask 077; openssl rand -out /path/to/read.key 32)` 生成一次。保留原文件用于重启后的读取。文件缺失时节点仍可运行，读取会返回密钥不可用。 [读取重试协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#可重试-mls-读取)
 
 协调者和收件节点重启后可原样重试最近一条控制命令。迟上线的收件节点先接受当前签名名单，再应用对应的 MLS 提交，然后打开新纪元消息。实验保留零个历史应用纪元。用 `error.reason` 区分缺少状态、纪元不匹配或 MLS 消息被拒。 [决策](../../docs/decisions/0017-restartable-mls-experiment.zh.md)
 

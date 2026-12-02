@@ -4,6 +4,8 @@ English | [中文](0018-automatic-mls-removal-catchup.zh.md)
 
 Accepted for the opt-in three-to-two-device MLS experiment.
 
+ADR 0019 adds local read retries at the current epoch. [Retryable reads](0019-retryable-mls-reads.md)
+
 ## Decision
 
 Enable automatic recovery per group with `mlsRemovalCatchup`. Bootstrap KeyPackages and Welcome through the local admin API. Once the coordinator has joined epoch 1 and accepts the signed removal of one other device at sequence 2, it uses OpenMLS to create the removal commit. Save the commit in the same SQLite transaction as the new MLS epoch. Restart reads the same result from storage.

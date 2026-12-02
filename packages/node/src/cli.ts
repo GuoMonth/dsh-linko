@@ -22,7 +22,9 @@ const mlsDirectory = process.env.LINKO_MLS_STATE_DIR;
 if (Boolean(mlsHelper) !== Boolean(mlsDirectory)) {
   throw new Error("LINKO_MLS_HELPER and LINKO_MLS_STATE_DIR must be provided together");
 }
-const mls = mlsHelper && mlsDirectory ? new MlsRuntime(mlsHelper, mlsDirectory, groupSigningKey) : undefined;
+const mls = mlsHelper && mlsDirectory
+  ? new MlsRuntime(mlsHelper, mlsDirectory, groupSigningKey, process.env.LINKO_MLS_READ_KEY_FILE)
+  : undefined;
 if (!mls && groupProfiles.some((profile) => profile.mlsRemovalCatchup)) {
   throw new Error("MLS removal catch-up requires the local MLS helper");
 }
