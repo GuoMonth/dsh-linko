@@ -132,6 +132,21 @@ Set `LINKO_PEER_EXCHANGE_FILE` to an owner-only JSON file such as this one. The 
 
 Inspect the advisory `peerExchange` snapshot through loopback `GET /v1/discovery`. The normal explicit pairing process establishes trust for any advertised endpoint. [Peer exchange protocol](../../docs/specs/0003-lan-sync-and-transport.md#bounded-peer-exchange)
 
+## Simulated discovery scale
+
+Run `pnpm node:discovery-scale-smoke` for the Node simulation. It replays native discovery records for each logical participant in isolated links of 100. The fixture injects duplicate announcements, withdraws an endpoint, and rediscovers it at a changed port. The real `DiscoveryHints` projection holds at most 64 unique hints. The peer exchange fixture serves at most 32 authorized readers per source and 16 hints per response. It checks early retry throttling, expiry, and recovery through the production decoding and filtering functions.
+
+Run the scoped DNS catalog fixture with `cargo test --locked --manifest-path native/discovery/Cargo.toml scoped_rendezvous_catalog_at_scale -- --nocapture`. It registers ten logical participants per DNS domain and browses each domain once through Rust Hickory over real loopback UDP. The largest run saw eight valid endpoints and 25 queries per browse. UDP payload bytes include queries and replies. The Node column counts simulated resolution records headed for the local projection.
+
+| Logical participants | Logical links | DNS domains | DNS queries | DNS UDP payload bytes | Simulated resolution records |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 1 | 10 | 250 | 35,870 | 19,800 |
+| 1,000 | 10 | 100 | 2,500 | 363,920 | 198,000 |
+| 10,000 | 100 | 1,000 | 25,000 | 3,696,620 | 1,980,000 |
+| 20,000 | 200 | 2,000 | 50,000 | 7,457,620 | 3,960,000 |
+
+Every simulated client recovered its withdrawn endpoint and an expired exchange view. Representative wired and Wi-Fi measurements remain pending for multicast volume, contention, and link recovery. [Discovery roadmap](../../ROADMAP.md#phase-5--discovery-and-bounded-exchange)
+
 ## Restartable MLS experiment
 
 Run `pnpm node:mls-smoke` on Linux or macOS with Rust, a C compiler for bundled SQLite, and OpenSSL for test certificates. It launches three paired nodes on loopback with separate temporary databases and exercises bootstrap and a signed removal. Use `pnpm node:mls:build` to build the helper independently.

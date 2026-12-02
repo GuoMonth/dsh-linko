@@ -257,6 +257,160 @@ mod tests {
         records
     }
 
+    #[derive(Default)]
+    struct DnsTrace {
+        queries: Vec<Name>,
+        received_bytes: usize,
+        sent_bytes: usize,
+    }
+
+    async fn serve_catalog(
+        records: Vec<Record>,
+    ) -> (
+        SocketAddrV4,
+        Arc<Mutex<DnsTrace>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let SocketAddr::V4(server) = listener.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let mut indexed = BTreeMap::<_, Vec<_>>::new();
+        for record in records {
+            indexed
+                .entry((record.name.clone(), record.record_type()))
+                .or_default()
+                .push(record);
+        }
+        let trace = Arc::new(Mutex::new(DnsTrace::default()));
+        let recorded = Arc::clone(&trace);
+        let task = tokio::spawn(async move {
+            let mut wire = [0; 2048];
+            loop {
+                let (size, peer) = listener.recv_from(&mut wire).await.unwrap();
+                let request = Message::from_vec(&wire[..size]).unwrap();
+                let question = &request.queries[0];
+                let mut reply = Message::response(request.metadata.id, request.metadata.op_code);
+                reply.metadata.authoritative = true;
+                reply.metadata.recursion_desired = request.metadata.recursion_desired;
+                reply.metadata.recursion_available = true;
+                reply.add_query(question.clone());
+                if let Some(records) =
+                    indexed.get(&(question.name().clone(), question.query_type()))
+                {
+                    reply.add_answers(records.iter().cloned());
+                }
+                let response = reply.to_vec().unwrap();
+                {
+                    let mut counts = recorded.lock().unwrap();
+                    counts.queries.push(question.name().clone());
+                    counts.received_bytes += size;
+                    counts.sent_bytes += response.len();
+                }
+                listener.send_to(&response, peer).await.unwrap();
+            }
+        });
+        (server, trace, task)
+    }
+
+    fn scoped_catalog(participants: usize) -> (Vec<(Name, Vec<Ipv4Addr>)>, Vec<Record>) {
+        const PARTICIPANTS_PER_SCOPE: usize = 10;
+        let mut domains = Vec::new();
+        let mut records = Vec::new();
+        for scope in 0..participants / PARTICIPANTS_PER_SCOPE {
+            let domain = name(&format!("scope-{scope}.mesh.test."));
+            let service = name(&format!("_linko._tcp.{domain}"));
+            let mut addresses = Vec::new();
+            for number in 0..PARTICIPANTS_PER_SCOPE {
+                let instance = name(&format!("node-{number}.{service}"));
+                let host = name(&format!("node-{number}.{domain}"));
+                let ordinal = scope * PARTICIPANTS_PER_SCOPE + number;
+                let address =
+                    Ipv4Addr::new(10, 75, (ordinal / 250) as u8, (ordinal % 250 + 1) as u8);
+                addresses.push(address);
+                records.extend([
+                    Record::from_rdata(service.clone(), 60, RData::PTR(PTR(instance.clone()))),
+                    Record::from_rdata(
+                        instance.clone(),
+                        60,
+                        RData::SRV(SRV::new(0, 0, 8788, host.clone())),
+                    ),
+                    Record::from_rdata(
+                        instance,
+                        60,
+                        RData::TXT(TXT::try_new(std::iter::once(b"v=1".to_vec())).unwrap()),
+                    ),
+                    Record::from_rdata(host, 60, RData::A(A(address))),
+                ]);
+            }
+            domains.push((domain, addresses));
+        }
+        (domains, records)
+    }
+
+    #[test]
+    fn scoped_rendezvous_catalog_at_scale() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                for participants in [100, 1_000, 10_000, 20_000] {
+                    let started = Instant::now();
+                    let (domains, records) = scoped_catalog(participants);
+                    let (server, trace, task) = serve_catalog(records).await;
+                    let resolver = resolver(server).unwrap();
+                    let mut last_query = 0;
+                    let mut peak_hints = 0;
+                    for (domain, addresses) in &domains {
+                        let service = name(&format!("_linko._tcp.{domain}"));
+                        let result = tokio::time::timeout(
+                            TOTAL_TIMEOUT,
+                            discover(&resolver, domain.clone(), service),
+                        )
+                        .await
+                        .unwrap()
+                        .unwrap();
+                        assert_eq!(result.len(), 8);
+                        peak_hints = peak_hints.max(result.len());
+                        let observed: BTreeSet<_> = result
+                            .iter()
+                            .map(|hint| {
+                                hint["address"]
+                                    .as_str()
+                                    .unwrap()
+                                    .parse::<Ipv4Addr>()
+                                    .unwrap()
+                            })
+                            .collect();
+                        assert_eq!(observed.len(), 8);
+                        assert!(observed.iter().all(|address| addresses.contains(address)));
+                        assert!(result.iter().all(|hint| hint["port"] == 8788
+                            && (1..=60_000).contains(&hint["ttlMs"].as_u64().unwrap())));
+                        let state = trace.lock().unwrap();
+                        let queries = &state.queries[last_query..];
+                        assert!(!queries.is_empty() && queries.len() <= 25);
+                        assert!(queries.iter().all(|query| domain.zone_of(query)));
+                        last_query = state.queries.len();
+                    }
+                    task.abort();
+                    let state = trace.lock().unwrap();
+                    println!(
+                        "{}",
+                        json!({
+                            "participants": participants,
+                            "scopes": domains.len(),
+                            "maxHintsPerScope": peak_hints,
+                            "udpQueries": state.queries.len(),
+                            "udpQueryBytes": state.received_bytes,
+                            "udpReplyBytes": state.sent_bytes,
+                            "elapsedMs": started.elapsed().as_millis(),
+                        })
+                    );
+                }
+            });
+    }
+
     #[test]
     fn configured_dns_returns_only_scoped_versioned_endpoints_with_bounded_ttl() {
         tokio::runtime::Builder::new_current_thread()
@@ -264,41 +418,7 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-                let SocketAddr::V4(server) = listener.local_addr().unwrap() else {
-                    unreachable!()
-                };
-                let queries = Arc::new(Mutex::new(Vec::new()));
-                let observed = Arc::clone(&queries);
-                let fixture = tokio::spawn(async move {
-                    let records = records();
-                    let mut wire = [0; 2048];
-                    loop {
-                        let (size, peer) = listener.recv_from(&mut wire).await.unwrap();
-                        let message = Message::from_vec(&wire[..size]).unwrap();
-                        let question = &message.queries[0];
-                        observed.lock().unwrap().push(question.name().clone());
-                        let mut reply =
-                            Message::response(message.metadata.id, message.metadata.op_code);
-                        reply.metadata.authoritative = true;
-                        reply.metadata.recursion_desired = message.metadata.recursion_desired;
-                        reply.metadata.recursion_available = true;
-                        reply.add_query(question.clone());
-                        reply.add_answers(
-                            records
-                                .iter()
-                                .filter(|record| {
-                                    &record.name == question.name()
-                                        && record.record_type() == question.query_type()
-                                })
-                                .cloned(),
-                        );
-                        listener
-                            .send_to(&reply.to_vec().unwrap(), peer)
-                            .await
-                            .unwrap();
-                    }
-                });
+                let (server, trace, fixture) = serve_catalog(records()).await;
 
                 let resolver = resolver(server).unwrap();
                 let domain = name("mesh.test.");
@@ -313,7 +433,8 @@ mod tests {
                 assert_eq!(result[0]["address"], "10.0.2.5");
                 assert_eq!(result[0]["port"], 8788);
                 assert!((1..=1_000).contains(&result[0]["ttlMs"].as_u64().unwrap()));
-                let queries = queries.lock().unwrap();
+                let trace = trace.lock().unwrap();
+                let queries = &trace.queries;
                 assert!(queries.iter().all(|query| domain.zone_of(query)));
                 assert!(queries.len() <= 1 + 3 * MAX_INSTANCES);
                 assert!(!queries.contains(&name("extra-7._linko._tcp.mesh.test.")));
