@@ -90,7 +90,8 @@ The offline experiment uses OpenMLS 0.9.2 to exercise serialized Welcome, missed
 - A removed principal can rejoin on a fresh provisioned device. The node fixture verifies restart, denial of historical decryption to the new device, and continued denial of current content to the original device. [ADR 0021](docs/decisions/0021-mls-fresh-device-rejoin.md)
 - An opt-in SQLCipher profile protects the local MLS state database. The fixture restarts an encrypted device and verifies missing and wrong keys fail without modifying the database. [ADR 0022](docs/decisions/0022-sqlcipher-mls-state.md)
 - SQLCipher exports both plaintext and encrypted state to verified encrypted copies. The fixture switches the stopped sender and recipient to their exports and checks cached reads and new delivery. [ADR 0023](docs/decisions/0023-encrypted-mls-state-export.md)
-- Define automatic bootstrap and distribution for later roster changes, retained history, stale backup recovery, protected key custody, and user-visible recovery before release.
+- Opt-in MLS rejoin delivers a scoped Welcome to the fresh device. A retained device that missed removal and rejoin recovers both control commits in order after restart. [ADR 0024](docs/decisions/0024-automatic-mls-rejoin.md)
+- Define automatic bootstrap, control delivery beyond this rejoin profile, retained history, stale backup recovery, protected key custody, and user-visible recovery before release.
 - Verify that a relay stores only ciphertext and that the client exposes recovery and unavailability states.
 
 Release requires passing key lifecycle, removal, offline recovery, and relay ciphertext tests.

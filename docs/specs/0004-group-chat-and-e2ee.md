@@ -80,9 +80,15 @@ Set `LINKO_MLS_READ_KEY_FILE` to a regular, owner-only file containing a separat
 
 ## MLS rejoin with a fresh device
 
-The experiment supports signed bootstrap, one removal, and a signed addition of the removed principal on a fresh device at sequence 3. Keep the three bootstrap public keys configured and provision the added device and its distinct key on the peers before rejoin. The retained devices first apply the removal at sequence 2. Accept the signed addition on all devices that will participate in the new epoch.
+The experiment supports signed bootstrap, one removal, and a signed addition of the removed principal on a fresh device at sequence 3. Keep the three bootstrap public keys configured and provision the added device and its distinct key on the peers before rejoin. For a manual rejoin, the retained devices first apply the removal at sequence 2. Accept the signed addition on all devices that will participate in the new epoch.
 
 The admitted device generates a KeyPackage using `key_package`. The coordinator calls `add` with that `keyPackage` and the current signed head. The helper checks the package for the admitted device and returns the persisted `commit` and `welcome`. Transfer them through the loopback workflow. Retained devices call `apply`, and the admitted device calls `join`. The sender can encrypt again once its MLS state matches the signed addition. The new device decrypts only post-join content. The removed device remains unauthorized. [Rejoin decision](../decisions/0021-mls-fresh-device-rejoin.md)
+
+## Automatic MLS rejoin catch-up
+
+Set `mlsRejoinCatchup` alongside `mlsRemovalCatchup` on participating profiles. After signed sequence 3 is accepted, the fresh device sends `{groupId, sequence, headHash, keyPackage}` to `POST /v1/peer/mls-rejoin` on the paired coordinator. A successful reply echoes the scope and includes only the encoded `welcome`. Repeat the same package if delivery is uncertain. A retained peer omits `keyPackage` and gets the encoded addition `commit` when it is available. The coordinator rechecks both signed membership and the device's role before releasing either artifact. Requests and replies are bounded to 97 KiB and use the existing worker budget.
+
+The coordinator retains the single removal artifact when committing the addition and serves it through the existing removal route to devices active at both signed heads. Retained devices at epoch 1 recover sequence 2 before applying sequence 3. The admitted device starts directly at sequence 3. Earlier application epochs stay unavailable. A coordinator that completed the addition on older software may lack the earlier removal artifact. [Automatic rejoin decision](../decisions/0024-automatic-mls-rejoin.md)
 
 ## Encrypted MLS state
 

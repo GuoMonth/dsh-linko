@@ -137,6 +137,8 @@ For automatic removal recovery, set `mlsRemovalCatchup: true` on the coordinator
 
 To rejoin the removed principal, provision a distinct device ID, signing key, and pairing. Keep the old public key in group configuration. Once retained devices have applied the removal, import the signed addition at sequence 3. Generate the new device's KeyPackage, then transfer the coordinator's rejoin commit and Welcome through the local admin API. `pnpm node:mls-smoke` verifies the new device and coordinator across restart. [Rejoin protocol](../../docs/specs/0004-group-chat-and-e2ee.md#mls-rejoin-with-a-fresh-device)
 
+For automatic rejoin, set `mlsRejoinCatchup: true` together with removal catch-up on the participating devices. Pair the fresh device with the coordinator before importing the signed addition. The new device registers its KeyPackage and joins through the paired Welcome response. A retained device can restart after both signed changes and apply them in order. The smoke fixture verifies this path with separate node processes and databases. [Automatic rejoin protocol](../../docs/specs/0004-group-chat-and-e2ee.md#automatic-mls-rejoin-catch-up)
+
 ## Local capability grants
 
 Inspect the exact request in the inbox, including its event ID, action ID, capability, peer scope, and byte count. To allow approval, put a grant in an owner-readable JSON file such as `.linko/action-policy.json`. Replace the example event ID, peer, and expiry with those for the request.

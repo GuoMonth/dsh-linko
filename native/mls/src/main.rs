@@ -104,6 +104,7 @@ enum Command {
     },
     Status,
     ExportRemoval,
+    ExportAddition,
     Encrypt {
         content: Value,
     },
@@ -432,6 +433,7 @@ impl Request {
                 group
                     .merge_pending_commit(provider)
                     .map_err(|_| "commit_failed")?;
+                self.retain_removal(db, &epoch)?;
                 json!({ "commit": encode(commit)?, "welcome": encode(welcome)? })
             }
             _ => return Err("invalid_operation"),
@@ -543,16 +545,47 @@ impl Request {
         Ok(json!({ "sequence": epoch.sequence, "headHash": epoch.head_hash }))
     }
 
+    fn retain_removal(&self, db: &Connection, epoch: &Epoch) -> Result<()> {
+        if self.sequence == 3
+            && epoch.sequence == 2
+            && matches!(
+                serde_json::from_str::<Command>(&epoch.input),
+                Ok(Command::Remove)
+            )
+        {
+            db.execute(
+                "INSERT INTO removal_controls (group_id, head_hash, output) VALUES (?1, ?2, ?3)",
+                rusqlite::params![self.group_id, epoch.head_hash, epoch.output],
+            )
+            .map_err(|_| "storage_failed")?;
+        }
+        Ok(())
+    }
+
     fn export_removal(&self, provider: &Provider) -> Result<Value> {
         if self.device_id != self.coordinator {
             return Err("coordinator_required");
         }
         let epoch = self.epoch(provider.db)?.ok_or("removal_unavailable")?;
-        let removal =
-            serde_json::to_string(&Command::Remove).map_err(|_| "serialization_failed")?;
+        if self.sequence == 2 && epoch.sequence == 3 {
+            let output = provider
+                .db
+                .query_row(
+                    "SELECT output FROM removal_controls WHERE group_id = ?1 AND head_hash = ?2",
+                    [&self.group_id, &self.head_hash],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|_| "storage_failed")?
+                .ok_or("removal_unavailable")?;
+            return serde_json::from_str(&output).map_err(|_| "storage_failed");
+        }
         if epoch.sequence != self.sequence
             || epoch.head_hash != self.head_hash
-            || epoch.input != removal
+            || !matches!(
+                serde_json::from_str::<Command>(&epoch.input),
+                Ok(Command::Remove)
+            )
         {
             return Err("removal_unavailable");
         }
@@ -562,6 +595,30 @@ impl Request {
         }
         self.check_roster(group.members())?;
         serde_json::from_str(&epoch.output).map_err(|_| "storage_failed")
+    }
+
+    fn export_addition(&self, provider: &Provider) -> Result<Value> {
+        if self.device_id != self.coordinator {
+            return Err("coordinator_required");
+        }
+        let epoch = self.epoch(provider.db)?.ok_or("addition_unavailable")?;
+        if epoch.sequence != self.sequence
+            || epoch.head_hash != self.head_hash
+            || !matches!(
+                serde_json::from_str::<Command>(&epoch.input),
+                Ok(Command::Add { .. })
+            )
+        {
+            return Err("addition_unavailable");
+        }
+        let group = self.load(provider)?;
+        if group.epoch().as_u64() != epoch.sequence {
+            return Err("epoch_mismatch");
+        }
+        self.check_roster(group.members())?;
+        let output: Value = serde_json::from_str(&epoch.output).map_err(|_| "storage_failed")?;
+        let commit = output["commit"].as_str().ok_or("storage_failed")?;
+        Ok(json!({ "commit": commit }))
     }
 
     fn execute(&self, provider: &Provider) -> Result<Value> {
@@ -602,6 +659,7 @@ impl Request {
             }
             Command::Status => self.status(provider),
             Command::ExportRemoval => self.export_removal(provider),
+            Command::ExportAddition => self.export_addition(provider),
             Command::Encrypt { .. } | Command::Open { .. } => self.message(provider, &signer),
         }
     }
@@ -628,7 +686,10 @@ fn run() -> Result<Value> {
         group_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, head_hash TEXT NOT NULL,
         input TEXT NOT NULL, output TEXT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS pending_key_packages (group_id TEXT PRIMARY KEY, package TEXT NOT NULL);")
+    CREATE TABLE IF NOT EXISTS pending_key_packages (group_id TEXT PRIMARY KEY, package TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS removal_controls (
+        group_id TEXT PRIMARY KEY, head_hash TEXT NOT NULL, output TEXT NOT NULL
+    );")
         .map_err(|_| "storage_failed")?;
     read_cache::initialize(&db)?;
     let tx = db
