@@ -106,6 +106,7 @@ The IPv4 discovery prototype uses Rust `mdns-sd` for service publication and bro
 
 - Configured unicast DNS-SD adds bounded rendezvous hints through a selected resolver using Rust Hickory. The native DNS fixture verifies scope, deduplication, version, and expiry. [ADR 0026](docs/decisions/0026-configured-dns-rendezvous.md)
 - Opt-in peer exchange over paired HTTPS shares selected endpoint hints under explicit authorization, lifetime and polling limits. [ADR 0027](docs/decisions/0027-bounded-peer-exchange.md)
+- Discovery simulations passed at 100, 1,000, 10,000, and 20,000 logical participants. The fixtures verify bounded hints, withdrawal, expiry, and recovery and record actual loopback DNS payload bytes. [Measurements](packages/node/README.md#simulated-discovery-scale)
 - Complete representative routed LAN and Wi-Fi validation.
 - Keep discovery, query expansion, and anti-entropy budgets separate; add no application-layer router or payload flooding.
 - Treat the 10,000–20,000 LAN participant envelope as a measurement target, not a supported capacity claim.

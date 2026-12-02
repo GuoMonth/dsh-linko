@@ -19,7 +19,9 @@ LAN messaging and approval panels are useful building blocks. Linko adds the par
 
 ## Project status
 
-The MVP runs a SQLite-backed node and a human-first envelope inbox. Explicitly paired nodes send live envelopes and delivery receipts over WSS, with pinned certificates, bearer authentication, and durable HTTPS retries. A loopback WebSocket signals local UI updates, and the UI catches up through REST. The TypeScript DSH companion bridge provides `ask`, `inbox`, `inspect`, `draft`, `approve`, and `reply` over the local API. Message signatures, E2EE, and large LAN capacity testing remain later milestones.
+The MVP runs a SQLite-backed node and a human-first envelope inbox. Explicitly paired nodes send live envelopes and delivery receipts over WSS, with pinned certificates, bearer authentication, and durable HTTPS retries. A loopback WebSocket signals local UI updates, and the UI catches up through REST. The TypeScript DSH companion bridge provides `ask`, `inbox`, `inspect`, `draft`, `approve`, and `reply` over the local API.
+
+Group delivery uses signed membership and signed posts. The opt-in OpenMLS profile protects posts for two or three devices. Discovery simulations cover 100 through 20,000 logical participants, and representative physical LAN and Wi-Fi acceptance remains open. [Roadmap](ROADMAP.md)
 
 - Product scope: [English](docs/specs/0001-product-scope.md) · [中文](docs/specs/0001-product-scope.zh.md)
 - Architecture: [English](docs/architecture.md) · [中文](docs/architecture.zh.md)

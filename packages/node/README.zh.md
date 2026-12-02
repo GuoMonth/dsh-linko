@@ -132,6 +132,21 @@ node.mesh.example.                 60 IN A   192.0.2.10
 
 通过回环 `GET /v1/discovery` 查看建议性的 `peerExchange` 快照。对公布的端点，继续由正常的显式配对建立信任。 [Peer 交换协议](../../docs/specs/0003-lan-sync-and-transport.zh.md#有界-peer-交换)
 
+## 模拟发现规模
+
+运行 `pnpm node:discovery-scale-smoke` 启动 Node 模拟。它在每条包含 100 个逻辑参与者的隔离链路中，为每个参与者重放原生发现记录。用例注入重复通告，撤回端点，再以变更后的端口发现该端点。真实 `DiscoveryHints` 投影最多保留 64 条唯一提示。Peer 交换用例为每个来源配置最多 32 名获准读者，每次响应最多 16 条提示，并用生产解码和过滤函数检查提前重试的限流、过期和恢复。
+
+运行 `cargo test --locked --manifest-path native/discovery/Cargo.toml scoped_rendezvous_catalog_at_scale -- --nocapture` 验证分域 DNS 目录。每个 DNS 域登记十个逻辑参与者，并通过 Rust Hickory 在真实回环 UDP 上浏览一次。最大档位每次浏览返回八个有效端点并发送 25 次查询。UDP 载荷字节数包含查询和响应。Node 列记录输入本地投影的模拟解析记录数。
+
+| 逻辑参与者 | 逻辑链路 | DNS 域 | DNS 查询 | DNS UDP 载荷字节数 | 模拟解析记录 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 1 | 10 | 250 | 35,870 | 19,800 |
+| 1,000 | 10 | 100 | 2,500 | 363,920 | 198,000 |
+| 10,000 | 100 | 1,000 | 25,000 | 3,696,620 | 1,980,000 |
+| 20,000 | 200 | 2,000 | 50,000 | 7,457,620 | 3,960,000 |
+
+每个模拟客户端都重新发现了已撤回端点并恢复已过期的交换视图。代表性有线网络和 Wi-Fi 仍需实测组播量、竞争和链路恢复。 [发现路线图](../../ROADMAP.zh.md#阶段-5发现与有界交换)
+
 ## 可重启 MLS 实验
 
 在 Linux 或 macOS 上运行 `pnpm node:mls-smoke`。构建需要 Rust 和用于内置 SQLite 的 C 编译器，测试用 OpenSSL 生成证书。用例在回环启动三个配对节点，分别使用临时数据库，验证初始化和签名移除。用 `pnpm node:mls:build` 单独构建辅助进程。

@@ -90,6 +90,8 @@ Before transport implementation, specify numeric connection, queue, batch, retry
 
 The intended deployment envelope remains up to 20,000 participants, as requested. This is a design constraint, not supported capacity: no full mesh or network-wide payload broadcast. Release claims require incremental 100/1,000/10,000/20,000 simulated discovery tests plus representative physical LAN/Wi-Fi evidence. Group traffic is tested separately.
 
+The discovery simulations cover all four logical participant counts. They apply the bounded node projections to isolated logical links and drive scoped DNS lookups through Rust Hickory over a loopback UDP socket. The field gate still requires observations of multicast, peer degree, bytes, duplicates, stale hints, queue depth, and recovery on representative networks. [Simulation measurements](../../packages/node/README.md#simulated-discovery-scale)
+
 Acceptance traces cover ordinary TCP, disabled mDNS, IP change, sleeping devices, firewall rejection, half-open sessions, reconnect storms, response loss, old cursors, missing bodies, and restart recovery. A working two-node direct connection is the first gate.
 
 ## Paired transport acceptance
