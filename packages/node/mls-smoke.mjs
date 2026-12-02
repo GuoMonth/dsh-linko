@@ -207,6 +207,11 @@ function pullRejoin(device, coordinator, head, keyPackage) {
     { groupId, headHash: head.commitHash, sequence: head.sequence, keyPackage });
 }
 
+function availableRejoin(device, coordinator, head, keyPackage) {
+  return until(`MLS rejoin artifact for ${device.id} at sequence ${head.sequence}`,
+    () => pullRejoin(device, coordinator, head, keyPackage), { interval: 375 });
+}
+
 function pairedJson(device, coordinator, path, body) {
   const { peers } = JSON.parse(readFileSync(join(device.directory, "peers.json"), "utf8"));
   const peer = peers.find(({ peerId }) => peerId === coordinator.id);
@@ -498,9 +503,9 @@ async function verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, old
   await start(fresh);
   await observeReady(fresh, rejoin);
   await assert.rejects(pullRejoin(fresh, a, rejoin, oldPackage), { message: "peer returned 409" });
-  const welcome = await pullRejoin(fresh, a, rejoin, keyPackage);
+  const welcome = await availableRejoin(fresh, a, rejoin, keyPackage);
   assert.deepEqual(Object.keys(welcome).sort(), ["groupId", "headHash", "sequence", "welcome"]);
-  const addition = await until("addition is available", () => pullRejoin(b, a, rejoin));
+  const addition = await availableRejoin(b, a, rejoin);
   assert.deepEqual(Object.keys(addition).sort(), ["commit", "groupId", "headHash", "sequence"]);
   assert.equal(addition.headHash, rejoin.commitHash);
   assert.equal(addition.sequence, 3);
@@ -518,8 +523,8 @@ async function verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, old
   await start(a);
   const archivedRemoval = await until("archived removal is available", () => pullRemoval(b, a, removal));
   assert.deepEqual(archivedRemoval, publishedRemoval);
-  assert.deepEqual(await pullRejoin(b, a, rejoin), addition);
-  assert.deepEqual(await pullRejoin(fresh, a, rejoin, keyPackage), welcome);
+  assert.deepEqual(await availableRejoin(b, a, rejoin), addition);
+  assert.deepEqual(await availableRejoin(fresh, a, rejoin, keyPackage), welcome);
   await assert.rejects(pullRemoval(c, a, removal), { message: "peer returned 404" });
 
   await Promise.all([b, fresh].map(start));
@@ -568,7 +573,7 @@ async function verifyHistoricalControls(startHead, oldPackage) {
     }
     await start(replacement);
     await Promise.all([a, replacement].map((device) => observeReady(device, added)));
-    if (replacement === replacements.at(-1)) finalWelcome = await pullRejoin(replacement, a, added, finalKeyPackage);
+    if (replacement === replacements.at(-1)) finalWelcome = await availableRejoin(replacement, a, added, finalKeyPackage);
     if (replacement === replacements[0]) {
       await stop(a, "SIGKILL");
       await start(a);
@@ -586,14 +591,14 @@ async function verifyHistoricalControls(startHead, oldPackage) {
     if (replacement === replacements[1]) {
       boundaryRemoval = removed;
       boundaryAddition = added;
-      boundaryCommit = await pullRejoin(b, a, added);
+      boundaryCommit = await availableRejoin(b, a, added);
     }
     head = added;
     active = replacement;
   }
 
   await assert.rejects(pullRemoval(b, a, boundaryRemoval), { message: "peer returned 409" });
-  assert.deepEqual(await pullRejoin(b, a, boundaryAddition), boundaryCommit);
+  assert.deepEqual(await availableRejoin(b, a, boundaryAddition), boundaryCommit);
   await assert.rejects(pullRejoin(active, a, boundaryAddition), { message: "peer returned 409" });
   await assert.rejects(pullRejoin(fresh, a, boundaryAddition), { message: "peer returned 404" });
   const archive = new DatabaseSync(join(a.state, "mls.sqlite"), { readOnly: true });
@@ -621,7 +626,7 @@ async function verifyHistoricalControls(startHead, oldPackage) {
   const next = membership(head.sequence + 1, head.commitHash, [{ kind: "remove", principalId: b.principal, deviceId: b.id }]);
   await request(a, "/v1/groups/membership", next);
   await observeReady(a, next);
-  assert.deepEqual(await pullRejoin(active, a, head, finalKeyPackage), finalWelcome);
+  assert.deepEqual(await availableRejoin(active, a, head, finalKeyPackage), finalWelcome);
   await assert.rejects(pullRejoin(active, a, head, oldPackage), { message: "peer returned 409" });
   await assert.rejects(pullRejoin(b, a, head), { message: "peer returned 404" });
   console.log("A retained device recovered a second replacement after restart and the coordinator served eight prior control transitions");
