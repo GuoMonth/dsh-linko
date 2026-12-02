@@ -166,6 +166,8 @@ node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("b
 
 离线迁移或交接时，先正常停止节点，提供仅所有者可访问的目标目录，配置 `LINKO_MLS_EXPORT_KEY_FILE` 或 `LINKO_MLS_EXPORT_KEYRING_ENTRY`，再运行 `pnpm node:mls:export-state SOURCE_MLS_DB TARGET_MLS_DB`。使用密钥库时，以 `LINKO_NODE_ID` 指定条目所属设备，并让工具访问相应的会话总线。若要将目标目录设为 `LINKO_MLS_STATE_DIR`，目标文件须名为 `mls.sqlite`。改用新目录和目标密钥后，旧安装继续保持停止，使用原节点身份与读取结果密钥。 [导出协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#离线加密导出-mls-状态)
 
+如果原安装在捕获副本后处理过更新的 MLS 流量，请离线保留加密备份。停止受影响设备，在协调者导入该设备的签名移除，并等待协调者应用。使用新节点 ID、签名密钥、配对、`LINKO_DB` 和空白的 `LINKO_MLS_STATE_DIR` 配置替换设备。为同一主体导入签名加入，再等待 `GET /v1/groups/mls?groupId=…` 报告 `ready`。固定协调者丢失最新状态时，使用全新协调者创建和初始化新群。 [过时状态恢复](../../docs/specs/0004-group-chat-and-e2ee.zh.md#从过时-mls-状态恢复)
+
 协调者和收件节点重启后可原样重试最近一条控制命令。迟上线的收件节点先接受当前签名名单，再应用对应的 MLS 提交，然后打开新纪元消息。实验保留零个历史应用纪元。用 `error.reason` 区分缺少状态、纪元不匹配或 MLS 消息被拒。 [决策](../../docs/decisions/0017-restartable-mls-experiment.zh.md)
 
 启用自动初始化时，在协调者和受邀设备上设置 `mlsBootstrapCatchup: true`，并在导入首份签名名单前完成配对。推进签名名单前，通过 `GET /v1/groups/mls?groupId=…` 核对各参与设备是否就绪。测试验证协调者和另一台受邀设备重启后，离线受邀设备仍能完成加入。 [初始化协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#自动初始化-mls-群)

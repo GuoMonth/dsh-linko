@@ -95,7 +95,7 @@ The offline experiment uses OpenMLS 0.9.2 to exercise serialized Welcome, missed
 - Optional automatic bootstrap transfers initial OpenMLS artifacts over paired HTTPS and waits for offline invitees. The fixture checks durable KeyPackages, Welcome, and delivery after restart. [ADR 0025](docs/decisions/0025-automatic-mls-bootstrap.md)
 - Optional Linux Secret Service custody keeps named state and read keys in the OS keyring. A private GNOME keyring fixture covers reads, offline export, and a locked collection. [ADR 0028](docs/decisions/0028-mls-secret-service-custody.md)
 - Repeated removals and fresh-device additions use the same coordinator. It keeps eight prior control epochs. The real-node fixture recovers a second replacement after restart and verifies the archive boundary. [ADR 0030](docs/decisions/0030-bounded-mls-control-history.md)
-- Verify a stale encrypted backup recovery through a fresh authorized device before release.
+- A stale encrypted backup stays sealed while a fresh authorized device rejoins. The real-node fixture verifies the expired control window, new delivery, and denial of previous ciphertext. [ADR 0031](docs/decisions/0031-stale-mls-state-recovery.md)
 - The optional paired ciphertext mailbox stores signed OpenMLS posts on a relay without MLS state. The real-node fixture cuts access to the relay, restarts it, and opens a recovered post while the author is offline. [ADR 0029](docs/decisions/0029-mls-ciphertext-mailbox.md)
 
 Release requires passing key lifecycle, removal, offline recovery, and relay ciphertext tests.

@@ -285,6 +285,7 @@ const protectedPostCopy = {
   loading: '正在检查名册并打开加密正文…',
   waiting_roster: '正在等待签名成员名单。',
   waiting_mls: '正在等待 MLS 纪元补齐。',
+  rejoin_required: '本机缺少可补取的 MLS 状态。请由管理员授权新设备重新加入。',
   blocked: '成员名单存在冲突，加密正文暂停打开。',
   old_epoch: '这条消息属于已结束的纪元，正文已无法打开。',
   unavailable: '本机节点无法打开这条加密消息。',

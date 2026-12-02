@@ -22,12 +22,12 @@ const automaticBootstrap = process.argv.includes("--auto-bootstrap");
 const groupId = "group:protected-fixture";
 const signer = { principalId: "person:authority", deviceId: "device-authority" };
 const authority = generateKeyPairSync("ed25519");
-const replacementLabels = automaticRejoin ? ["c-v2", "c-v3", "c-v4", "c-v5", "c-v6"] : [];
+const replacementLabels = automaticRejoin ? ["b-recovered", "c-v2", "c-v3", "c-v4", "c-v5", "c-v6", "c-v7"] : [];
 const devices = ["a", "b", "c", "c-new", ...replacementLabels].map((label) => ({
-  id: "device-" + label, principal: "person:" + (label.startsWith("c-") ? "c" : label), directory: join(working, label),
+  id: "device-" + label, principal: "person:" + (label.split("-")[0]), directory: join(working, label),
   keys: generateKeyPairSync("ed25519"),
 }));
-const [a, b, c, fresh, ...replacements] = devices;
+const [a, b, c, fresh, bRecovered, ...replacements] = devices;
 const initialDevices = [a, b, c];
 const relay = { id: "device-mailbox", directory: join(working, "mailbox") };
 const fixtureNodes = automaticBootstrap ? [...devices, relay] : devices;
@@ -64,7 +64,7 @@ function prepare(device) {
     device.readKeyPath = join(device.directory, "read.key");
     ownFile(device.readKeyPath, randomBytes(32));
   }
-  if (device === fresh) {
+  if (device === fresh || device === bRecovered) {
     device.stateKeyPath = join(device.directory, "state.key");
     ownFile(device.stateKeyPath, randomBytes(32));
   }
@@ -207,6 +207,11 @@ function pullRejoin(device, coordinator, head, keyPackage) {
     { groupId, headHash: head.commitHash, sequence: head.sequence, keyPackage });
 }
 
+function availableRejoin(device, coordinator, head, keyPackage) {
+  return until(`MLS rejoin artifact for ${device.id} at sequence ${head.sequence}`,
+    () => pullRejoin(device, coordinator, head, keyPackage), { interval: 375 });
+}
+
 function pairedJson(device, coordinator, path, body) {
   const { peers } = JSON.parse(readFileSync(join(device.directory, "peers.json"), "utf8"));
   const peer = peers.find(({ peerId }) => peerId === coordinator.id);
@@ -254,20 +259,28 @@ function assertCiphertext(device, eventId, ciphertext, content, outbox = false) 
 async function loseOpenReply(device, eventId, content) {
   let observed;
   const input = { operation: "open", eventId };
-  const proxy = createHttpServer(async (_request, response) => {
+  const proxy = createHttpServer(async (incoming, response) => {
     try {
+      if (incoming.method === "GET") {
+        const status = await mlsStatus(device, eventId);
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(status));
+        return;
+      }
       observed = await request(device, "/v1/groups/mls", input);
+      const bytes = Buffer.from(JSON.stringify(observed));
+      response.writeHead(200, { "content-type": "application/json", "content-length": bytes.length });
+      await new Promise((resolve, reject) => {
+        response.write(bytes.subarray(0, Math.floor(bytes.length / 2)), (error) => error ? reject(error) : resolve());
+      });
       response.destroy();
     } catch {
-      response.writeHead(502).end();
+      if (response.headersSent) response.destroy();
+      else response.writeHead(502).end();
     }
   });
   await once(proxy.listen(0, "127.0.0.1"), "listening");
   try {
-    await assert.rejects(fetch("http://127.0.0.1:" + proxy.address().port, {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify(input), signal: AbortSignal.timeout(8000),
-    }), { name: "TypeError" });
+    assert.deepEqual(await openProtectedPost("http://127.0.0.1:" + proxy.address().port, eventId), { state: "retry" });
     assert.deepEqual(observed, { content });
   } finally { await new Promise((resolve) => proxy.close(resolve)); }
 }
@@ -340,6 +353,29 @@ async function verifyEncryptedState(head) {
   assert.deepEqual(readFileSync(path), sealed);
 }
 
+function exportProtectedState(source, destination, keyPath, sourceKey) {
+  return spawnSync(process.execPath, [join(import.meta.dirname, "mls-state-export.mjs"), source, destination], {
+    env: { LINKO_MLS_EXPORT_KEY_FILE: keyPath, ...(sourceKey ? { LINKO_MLS_STATE_KEY_FILE: sourceKey } : {}) },
+    encoding: "utf8", timeout: 10_000,
+  });
+}
+
+async function captureMlsBackup(device) {
+  await stop(device);
+  const directory = join(device.directory, "offline-backup");
+  mkdirSync(directory, { mode: 0o700 });
+  const source = join(device.state, "mls.sqlite");
+  const target = join(directory, "mls.sqlite");
+  const keyPath = join(directory, "export.key");
+  ownFile(keyPath, randomBytes(32));
+  const result = exportProtectedState(source, target, keyPath, device.stateKeyPath);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { exported: true, epochs: 1 });
+  const bytes = readFileSync(target);
+  assert.notEqual(bytes.subarray(0, 16).toString("ascii"), "SQLite format 3\0");
+  return { target, bytes };
+}
+
 async function switchToExport(device, head) {
   await stop(device);
   const source = join(device.state, "mls.sqlite");
@@ -349,13 +385,7 @@ async function switchToExport(device, head) {
   const target = join(targetDirectory, "mls.sqlite");
   const keyPath = join(device.directory, "export.key");
   ownFile(keyPath, randomBytes(32));
-  const exportState = (sourceKey, destination = target) => spawnSync(
-    process.execPath, [join(import.meta.dirname, "mls-state-export.mjs"), source, destination],
-    {
-      env: { LINKO_MLS_EXPORT_KEY_FILE: keyPath, ...(sourceKey ? { LINKO_MLS_STATE_KEY_FILE: sourceKey } : {}) },
-      encoding: "utf8", timeout: 10_000,
-    },
-  );
+  const exportState = (sourceKey, destination = target) => exportProtectedState(source, destination, keyPath, sourceKey);
   if (device.stateKeyPath) {
     const wrong = exportState(keyPath);
     assert.equal(wrong.status, 1);
@@ -473,9 +503,9 @@ async function verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, old
   await start(fresh);
   await observeReady(fresh, rejoin);
   await assert.rejects(pullRejoin(fresh, a, rejoin, oldPackage), { message: "peer returned 409" });
-  const welcome = await pullRejoin(fresh, a, rejoin, keyPackage);
+  const welcome = await availableRejoin(fresh, a, rejoin, keyPackage);
   assert.deepEqual(Object.keys(welcome).sort(), ["groupId", "headHash", "sequence", "welcome"]);
-  const addition = await until("addition is available", () => pullRejoin(b, a, rejoin));
+  const addition = await availableRejoin(b, a, rejoin);
   assert.deepEqual(Object.keys(addition).sort(), ["commit", "groupId", "headHash", "sequence"]);
   assert.equal(addition.headHash, rejoin.commitHash);
   assert.equal(addition.sequence, 3);
@@ -493,8 +523,8 @@ async function verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, old
   await start(a);
   const archivedRemoval = await until("archived removal is available", () => pullRemoval(b, a, removal));
   assert.deepEqual(archivedRemoval, publishedRemoval);
-  assert.deepEqual(await pullRejoin(b, a, rejoin), addition);
-  assert.deepEqual(await pullRejoin(fresh, a, rejoin, keyPackage), welcome);
+  assert.deepEqual(await availableRejoin(b, a, rejoin), addition);
+  assert.deepEqual(await availableRejoin(fresh, a, rejoin, keyPackage), welcome);
   await assert.rejects(pullRemoval(c, a, removal), { message: "peer returned 404" });
 
   await Promise.all([b, fresh].map(start));
@@ -519,12 +549,12 @@ async function verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, old
 async function verifyHistoricalControls(startHead, oldPackage) {
   let head = startHead;
   let active = fresh;
-  let firstRemoval;
-  let firstAddition;
-  let firstCommit;
+  let boundaryRemoval;
+  let boundaryAddition;
+  let boundaryCommit;
   let finalKeyPackage;
   let finalWelcome;
-  await stop(b, "SIGKILL");
+  const backup = await captureMlsBackup(b);
 
   for (const replacement of replacements) {
     await stop(active, "SIGKILL");
@@ -543,11 +573,8 @@ async function verifyHistoricalControls(startHead, oldPackage) {
     }
     await start(replacement);
     await Promise.all([a, replacement].map((device) => observeReady(device, added)));
-    if (replacement === replacements.at(-1)) finalWelcome = await pullRejoin(replacement, a, added, finalKeyPackage);
-    if (firstRemoval === undefined) {
-      firstRemoval = removed;
-      firstAddition = added;
-      firstCommit = await pullRejoin(b, a, added);
+    if (replacement === replacements.at(-1)) finalWelcome = await availableRejoin(replacement, a, added, finalKeyPackage);
+    if (replacement === replacements[0]) {
       await stop(a, "SIGKILL");
       await start(a);
       await start(b);
@@ -559,29 +586,68 @@ async function verifyHistoricalControls(startHead, oldPackage) {
       for (const device of [b, replacement]) {
         assert.deepEqual(await control(device, "open", added, { eventId: sent.eventId }), { content });
       }
+      await stop(b);
+    }
+    if (replacement === replacements[1]) {
+      boundaryRemoval = removed;
+      boundaryAddition = added;
+      boundaryCommit = await availableRejoin(b, a, added);
     }
     head = added;
     active = replacement;
   }
 
-  await assert.rejects(pullRemoval(b, a, firstRemoval), { message: "peer returned 409" });
-  assert.deepEqual(await pullRejoin(b, a, firstAddition), firstCommit);
-  await assert.rejects(pullRejoin(active, a, firstAddition), { message: "peer returned 409" });
-  await assert.rejects(pullRejoin(fresh, a, firstAddition), { message: "peer returned 404" });
+  await assert.rejects(pullRemoval(b, a, boundaryRemoval), { message: "peer returned 409" });
+  assert.deepEqual(await availableRejoin(b, a, boundaryAddition), boundaryCommit);
+  await assert.rejects(pullRejoin(active, a, boundaryAddition), { message: "peer returned 409" });
+  await assert.rejects(pullRejoin(fresh, a, boundaryAddition), { message: "peer returned 404" });
   const archive = new DatabaseSync(join(a.state, "mls.sqlite"), { readOnly: true });
   try {
     const rows = archive.prepare("SELECT sequence FROM mls_control_archive ORDER BY sequence").all();
-    assert.deepEqual(rows.map(({ sequence }) => sequence), [5, 6, 7, 8, 9, 10, 11, 12]);
+    assert.deepEqual(rows.map(({ sequence }) => sequence), [7, 8, 9, 10, 11, 12, 13, 14]);
     assert.deepEqual(archive.prepare("SELECT head_hash FROM removal_controls").all(), []);
   } finally { archive.close(); }
+
+  await start(b);
+  await observeHead(b, head);
+  const staleStatus = await until("the stale device needs a fresh identity", async () => {
+    const status = await mlsStatus(b);
+    return status.state === "rejoin_required" && status;
+  });
+  assert.equal(staleStatus.mlsSequence, 5);
+  const staleContent = { text: "Protected post while the authorized device lacks old control epochs" };
+  const { envelope: staleEnvelope } = await control(a, "encrypt", head, { content: staleContent });
+  const stalePost = await deliver(a, staleEnvelope, "while-device-needs-rejoin");
+  await confirmed(stalePost.eventId, [b.id, active.id]);
+  assert.deepEqual(await openProtectedPost(b.base, stalePost.eventId), { state: "rejoin_required" });
+  assert.equal((await control(b, "encrypt", head, { content: staleContent }, 409)).error.reason, "epoch_mismatch");
+  await stop(b);
 
   const next = membership(head.sequence + 1, head.commitHash, [{ kind: "remove", principalId: b.principal, deviceId: b.id }]);
   await request(a, "/v1/groups/membership", next);
   await observeReady(a, next);
-  assert.deepEqual(await pullRejoin(active, a, head, finalKeyPackage), finalWelcome);
+  assert.deepEqual(await availableRejoin(active, a, head, finalKeyPackage), finalWelcome);
   await assert.rejects(pullRejoin(active, a, head, oldPackage), { message: "peer returned 409" });
   await assert.rejects(pullRejoin(b, a, head), { message: "peer returned 404" });
   console.log("A retained device recovered a second replacement after restart and the coordinator served eight prior control transitions");
+  const rejoined = membership(next.sequence + 1, next.commitHash, [
+    { kind: "add", principalId: bRecovered.principal, deviceId: bRecovered.id },
+  ]);
+  await request(a, "/v1/groups/membership", rejoined);
+  await start(bRecovered);
+  await Promise.all([a, active, bRecovered].map((device) => observeReady(device, rejoined)));
+  await assert.rejects(pullRemoval(bRecovered, a, next), { message: "peer returned 409" });
+  assert.deepEqual((await request(bRecovered, "/v1/inbox")).events, []);
+  assert.deepEqual(nativeOpen(bRecovered, rejoined, [a, active, bRecovered], staleEnvelope, stalePost.eventId),
+    { error: "message_rejected" });
+
+  const latestContent = { text: "Protected post after recovery on an independent device" };
+  const { envelope } = await control(a, "encrypt", rejoined, { content: latestContent });
+  const sent = await deliver(a, envelope, "after-stale-backup-recovery");
+  await confirmed(sent.eventId, [bRecovered.id, active.id]);
+  assert.deepEqual(await control(bRecovered, "open", rejoined, { eventId: sent.eventId }), { content: latestContent });
+  assert.deepEqual(readFileSync(backup.target), backup.bytes);
+  console.log("An expired MLS device rejoined with a fresh identity, denied old ciphertext, and left the stale SQLCipher backup untouched");
 }
 
 async function verifyKeyringHandover(bootstrap, eventId, content) {
@@ -940,7 +1006,7 @@ async function verifyProtectedGroup() {
   }
   const { events } = await request(c, "/v1/inbox");
   assert.deepEqual(events.map((event) => event.eventId).sort(), [first.eventId, replay.eventId, unread.eventId].sort());
-  console.log("Opening recovered after a lost reply and restart, and a failed cache write rolled back the MLS read");
+  console.log("Opening recovered after a partial response and restart, and a failed cache write rolled back the MLS read");
   console.log("Three paired nodes kept cover, body, and surface ciphertext in the durable event and outbox records");
   console.log("OpenMLS recovered after node crashes, applied a missed epoch, and denied stale drafts, replay, and removed-device decryption");
   if (automatic && !automaticRejoin) console.log("The retained node automatically recovered the published removal after both restarts and removed peers could not pull it");

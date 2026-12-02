@@ -87,7 +87,7 @@ export interface EnvelopeDetailResult {
 }
 
 export type ProtectedPostResult =
-  | { readonly state: 'waiting_roster' | 'waiting_mls' | 'old_epoch' | 'blocked' | 'unavailable' | 'retry' }
+  | { readonly state: 'waiting_roster' | 'waiting_mls' | 'rejoin_required' | 'old_epoch' | 'blocked' | 'unavailable' | 'retry' }
   | { readonly state: 'opened'; readonly text: string };
 
 function isHttpUrl(value: string): boolean {
@@ -300,6 +300,7 @@ export async function openProtectedPost(base: string, eventId: string, signal?: 
   switch (value.state) {
     case 'waiting_roster':
     case 'waiting_mls':
+    case 'rejoin_required':
     case 'blocked':
     case 'old_epoch':
       return { state: value.state };
@@ -314,6 +315,7 @@ export async function openProtectedPost(base: string, eventId: string, signal?: 
     body: JSON.stringify({ operation: 'open', eventId }),
   });
   if (!opened.ok) return protectedFailure(opened.code);
+  if (opened.value === null) return { state: 'retry' };
   if (typeof opened.value !== 'object' || opened.value === null || !('content' in opened.value)) {
     return { state: 'unavailable' };
   }

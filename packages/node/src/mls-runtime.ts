@@ -3,7 +3,7 @@ import type { KeyObject } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { policyRecord } from "./agent-policy.js";
-import type { MlsBootstrap, MlsRejoin, MlsRemoval } from "./group-membership.js";
+import { MLS_CONTROL_HISTORY, type MlsBootstrap, type MlsRejoin, type MlsRemoval } from "./group-membership.js";
 import { MLS_CONTROL_BYTES, MLS_ENVELOPE_FORMAT, mlsCiphertext, mlsEnvelope } from "./mls-envelope.js";
 import { mlsHelperEnvironment, readMlsKeyFile, type MlsKeySource } from "./mls-key-file.js";
 import { MLS_BOOTSTRAP_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./peer-transport.js";
@@ -78,13 +78,17 @@ export class MlsRuntime {
     if (headHash === null || (post && post.sequence > sequence)) return { ...scope, state: "waiting_roster" };
     if (post && post.sequence < sequence) return { ...scope, state: "old_epoch" };
     if (post && post.headHash !== headHash) return { ...scope, state: "blocked" };
-    const { result } = await this.operate(store, id, headHash, { operation: "status" });
+    const { roster, result } = await this.operate(store, id, headHash, { operation: "status" });
     const mlsSequence = result.sequence;
     if (typeof mlsSequence !== "number" || !Number.isSafeInteger(mlsSequence) || mlsSequence < 0) {
       throw new StoreError("MLS_HELPER_FAILED", "MLS returned an invalid sequence", 503);
     }
-    const state = mlsSequence < sequence ? "waiting_mls"
-      : mlsSequence === sequence && result.headHash === headHash ? "ready" : "blocked";
+    if (mlsSequence < sequence) {
+      const hasWelcome = mlsSequence === 0 && (roster.rejoinDeviceId === store.nodeId || store.groups.mlsJoiningControl(id, store.nodeId) !== null);
+      const needsRejoin = mlsSequence === 0 ? sequence > 1 && !hasWelcome : sequence - mlsSequence > MLS_CONTROL_HISTORY + 1;
+      return { ...scope, mlsSequence, state: needsRejoin ? "rejoin_required" : "waiting_mls" };
+    }
+    const state = mlsSequence === sequence && result.headHash === headHash ? "ready" : "blocked";
     return { ...scope, mlsSequence, state };
   }
 
@@ -107,6 +111,7 @@ export class MlsRuntime {
     }
     if (typeof result.sequence !== "number" || !Number.isSafeInteger(result.sequence) || result.sequence < 1
       || result.sequence >= current.sequence) return null;
+    if (current.sequence - result.sequence > MLS_CONTROL_HISTORY + 1) return current.headHash;
     const nextSequence = result.sequence + 1;
     const removal = nextSequence === current.sequence ? currentRemoval : store.groups.mlsRemoval(groupId, store.nodeId, nextSequence);
     if (removal && result.headHash === removal.parentHash) {

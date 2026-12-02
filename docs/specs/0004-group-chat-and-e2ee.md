@@ -76,7 +76,7 @@ Set `mlsRemovalCatchup` to `true` on participating MLS profiles to enable recove
 
 On the paired HTTPS listener, `POST /v1/peer/mls-removal` takes `{groupId, sequence, headHash}` and returns those fields plus a single encoded `commit`. The source is the configured coordinator. It rechecks current membership and the signed head before returning a committed result. Removed devices and non-coordinator sources receive no artifact. An unavailable or mismatched head has no partial response. The requester bounds the reply to 97 KiB, shares one in-flight catch-up operation per node with membership history, and retries with the existing backoff.
 
-Loopback `GET /v1/groups/mls` accepts either `groupId` or the `eventId` of a received protected post. It reports `waiting_roster` before a signed roster is available, `waiting_mls` while the helper is behind, `ready` at the matching epoch, and `blocked` for a known fork or inconsistent head. A received post at an older signed head reports `old_epoch`, even when still unread. Its ciphertext remains in the event log. `ready` indicates the epoch can attempt an open. OpenMLS still checks individual messages and rejects replay. [Recovery decision](../decisions/0018-automatic-mls-removal-catchup.md)
+Loopback `GET /v1/groups/mls` accepts either `groupId` or the `eventId` of a received protected post. It reports `waiting_roster` before a signed roster is available, `waiting_mls` while the helper can catch up, `rejoin_required` when a fresh device is needed, `ready` at the matching epoch, and `blocked` for a known fork or inconsistent head. A received post at an older signed head reports `old_epoch`, even when still unread. Its ciphertext remains in the event log. `ready` indicates the epoch can attempt an open. OpenMLS still checks individual messages and rejects replay. [Recovery decision](../decisions/0018-automatic-mls-removal-catchup.md)
 
 ## Retryable MLS reads
 
@@ -101,6 +101,12 @@ The coordinator retains the single removal artifact when committing the addition
 Once the paired bootstrap is ready, the same coordinator may apply successive single-device removals and fresh-device additions. Each addition restores the last removed principal with a new provisioned device and a key unused in the group's accepted roster history. Complete each addition before advancing the signed roster again.
 
 The coordinator retains the current removal or addition output and up to eight preceding control epochs. Requesters use their own pinned TLS pairing, applicable signed head, and exact next sequence. A retained device receives only the applicable MLS commit. The original joining device can retrieve its matching Welcome while it is still an active member and the head is within the retained range. Requesters outside either the current or requested roster cannot fetch control. A device that misses the window must return with a fresh authorized identity. The archive carries no application message keys. [Control history decision](../decisions/0030-bounded-mls-control-history.md)
+
+## Recovering from stale MLS state
+
+`GET /v1/groups/mls` returns `rejoin_required` for a current roster member when its first missing control falls outside the retained window. It also reports this state after bootstrap when an empty local state has no eligible Welcome. Older signed messages still report `old_epoch`. The node continues to accept authorized current ciphertext while retaining the protected send and open gates.
+
+Use a new provisioned identity and independent local state after revoking the affected device. Start the replacement with the signed addition and its OpenMLS Welcome. Keep a stale SQLCipher copy sealed and offline. If the fixed coordinator has lost its latest state, bootstrap a new group. [Recovery decision](../decisions/0031-stale-mls-state-recovery.md)
 
 ## Protected posts in the web inbox
 
