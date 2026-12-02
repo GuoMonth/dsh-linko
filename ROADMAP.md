@@ -67,7 +67,7 @@ The two-device prototype and per-recipient three-node delivery landed on main. P
 - The reducer applies the 500-active-principal cap and one active device per principal. Each post commits one outbox job per remote recipient. Read state stays local.
 - `pnpm node:group-pair-smoke` passed in the Node.js 24.22.3 job on main. It verifies bidirectional delivery, HTTPS fallback, recovery after network disconnect and process pause, and a receiver crash after durable commit. REST catch-up returns one inbox item after retries. An observed member removal stops queued delivery. [Main branch CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46600781375)
 - `pnpm node:group-fanout-smoke` verifies that an online recipient confirms while another recipient is paused. After sender restart, the confirmed job stays complete and the restarted attempt catches up once on the original event ID.
-- `pnpm node:group-catchup-smoke` uses one explicitly paired source for signed membership. Three containers bootstrap, recover missed commits after disconnection, and deliver at the recovered head after restart. [ADR 0015](docs/decisions/0015-signed-membership-catchup.md)
+- `pnpm node:group-catchup-smoke` uses one explicitly paired source for signed membership. Three containers bootstrap, recover missed commits after disconnection, and deliver at the recovered head after restart. The source rejects a paired device's history request after removal, and the remaining member still catches up and receives new posts. [ADR 0015](docs/decisions/0015-signed-membership-catchup.md)
 
 ### Next
 
@@ -91,7 +91,7 @@ Exit evidence: group content is not claimed as E2EE until key lifecycle, removal
 
 ## Phase 5 — Discovery and bounded exchange
 
-The IPv4 discovery prototype uses Rust `mdns-sd` for service publication and browsing. The two-container fixture verifies untrusted hints, an empty peer directory, and service withdrawal. `pnpm node:discovery-smoke` runs the fixture. [ADR 0016](docs/decisions/0016-lan-discovery-hints.md)
+The IPv4 discovery prototype uses Rust `mdns-sd` for service publication and browsing. Three containers on two isolated bridges verify that a node with two interfaces publishes and browses on the selected bridge. The test checks untrusted hints, empty peer directories, and service withdrawal. Run it with `pnpm node:discovery-smoke`. [ADR 0016](docs/decisions/0016-lan-discovery-hints.md)
 
 - Extend the optional mDNS/DNS-SD hints with field validation. Configured rendezvous and bounded peer exchange remain planned.
 - Keep discovery, query expansion, and anti-entropy budgets separate; add no application-layer router or payload flooding.

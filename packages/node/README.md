@@ -87,7 +87,7 @@ Build the Rust `mdns-sd` helper with `pnpm node:discovery:build`. The default ex
 
 Set `LINKO_DISCOVERY_INTERFACE` to a local non-loopback IPv4 address or the name of an interface with one such address. The TLS peer listener must listen on that address or on `0.0.0.0`. The helper advertises that address and the listener's actual HTTPS port. Loopback `GET /v1/discovery` returns `active` and up to 64 hints with an `endpoint` and `version`. The library tracks DNS-SD lifetimes and removes expired or withdrawn services. If the helper is unavailable or exits, discovery becomes inactive and the peer listener remains available. Pair using the normal certificate and bearer configuration.
 
-`pnpm node:discovery-smoke` checks multicast hints, an empty peer directory, and graceful service withdrawal on an isolated Docker bridge. Install the matching Linux musl Rust target before running it. [Rust setup](../../CONTRIBUTING.md#rust-toolchain)
+`pnpm node:discovery-smoke` checks multicast hints on the selected interface of a dual-interface node, an empty peer directory, and graceful service withdrawal. The test uses three containers on two isolated Docker bridges. Install the matching Linux musl Rust target before running it. [Rust setup](../../CONTRIBUTING.md#rust-toolchain)
 
 ## Local capability grants
 

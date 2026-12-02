@@ -1,6 +1,6 @@
 use mdns_sd::{
-    DaemonStatus, IfKind, RecvTimeoutError, ResolvedService, ScopedIp, ServiceDaemon, ServiceEvent,
-    ServiceInfo,
+    DaemonStatus, IfKind, IfPredicate, RecvTimeoutError, ResolvedService, ScopedIp, ServiceDaemon,
+    ServiceEvent, ServiceInfo,
 };
 use serde_json::{Value, json};
 use std::{
@@ -87,17 +87,22 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let daemon = ServiceDaemon::new()?;
     daemon.disable_interface(IfKind::All)?;
-    daemon.enable_interface(IpAddr::V4(interface.address))?;
+    let name = interface.name.clone();
+    let address = IpAddr::V4(interface.address);
+    daemon.enable_interface(IfKind::Predicate(IfPredicate::new(move |candidate| {
+        candidate.name == name && candidate.ip() == address
+    })))?;
     let DaemonStatus::Running(state) = daemon.status()?.recv_timeout(Duration::from_secs(2))?
     else {
         return Err("mDNS daemon is inactive".into());
     };
-    if !state.enabled_intfs().iter().any(|enabled| {
-        enabled.name() == interface.name
-            && enabled.ipv4().is_some_and(|membership| {
-                membership.addrs().contains(&IpAddr::V4(interface.address))
-            })
-    }) {
+    let [selected] = state.enabled_intfs() else {
+        return Err("mDNS enabled an unexpected set of interfaces".into());
+    };
+    let joined = selected
+        .ipv4()
+        .is_some_and(|membership| membership.is_joined() && membership.addrs() == [address]);
+    if selected.name() != interface.name || selected.ipv6().is_some() || !joined {
         return Err("mDNS could not join the selected IPv4 interface".into());
     }
     let service = ServiceInfo::new(

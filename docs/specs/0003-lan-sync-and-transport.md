@@ -12,7 +12,7 @@ Working unicast IP reachability and permitted ports are prerequisites. No Linko-
 
 ## Pairing and discovery
 
-Start with an explicit endpoint and out-of-band key verification. Endpoint changes do not change peer identity. mDNS/DNS-SD is an optional local-link hint, equal to explicit pairing, not an assumption of the protocol. Advertise only minimal endpoint/version hints; discovery never grants trust or broadcasts messages or capability histories.
+Establish peer trust through explicit pairing and out-of-band key verification. Endpoint changes preserve peer identity. Optional mDNS/DNS-SD advertisements provide only endpoint and version hints on the local link. Peer trust remains subject to pairing.
 
 Configured rendezvous and bounded peer exchange can be added for routed segments. They cannot bypass blocked IP paths. No DHT, mandatory public bootstrap, or network-wide flooding belongs in the baseline. Discovery, task-query expansion, and state synchronization have separate budgets.
 

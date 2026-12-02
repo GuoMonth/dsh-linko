@@ -67,7 +67,7 @@
 - 成员状态机强制 500 个活跃主体上限，每个主体允许一台活跃设备。每条群帖为各远端收件方分别提交 outbox 任务。已读状态留在本地。
 - `pnpm node:group-pair-smoke` 已在主分支的 Node.js 24.22.3 验证线通过。测试覆盖双向投递、HTTPS 回退、断网与进程暂停后的恢复，以及收件节点持久提交后崩溃。重试后 REST 追赶只返回一条入箱消息。发送节点观察到成员移除后停止待投递任务。 [主分支 CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46600781375)
 - `pnpm node:group-fanout-smoke` 验证一个收件方暂停时，在线端仍能确认。发送节点重启后，已确认的任务保持完成，未确认的任务按原事件 ID 追赶并只入箱一次。
-- `pnpm node:group-catchup-smoke` 选用一个显式配对节点作为签名成员提交来源。三个容器从空名单启动，验证断线后补齐提交，并在重启后使用恢复的成员版本投递。 [ADR 0015](docs/decisions/0015-signed-membership-catchup.zh.md)
+- `pnpm node:group-catchup-smoke` 选用一个显式配对节点作为签名成员提交来源。三个容器从空名单启动，验证断线后补齐提交，并在重启后使用恢复的成员版本投递。来源拒绝已移除设备的历史补取请求，即使该设备仍持有有效配对凭据。其余成员仍可补齐提交并接收新群帖。 [ADR 0015](docs/decisions/0015-signed-membership-catchup.zh.md)
 
 ### 下一步
 
@@ -91,7 +91,7 @@
 
 ## 阶段 5——发现与有界交换
 
-IPv4 发现原型使用 Rust `mdns-sd` 公布和浏览服务。双容器用例验证非信任提示、空 Peer 目录和服务撤回。使用 `pnpm node:discovery-smoke` 运行。 [ADR 0016](docs/decisions/0016-lan-discovery-hints.zh.md)
+IPv4 发现原型使用 Rust `mdns-sd` 公布和浏览服务。两个隔离网桥上的三个容器验证双网卡节点只在指定网桥公布和浏览。用例覆盖非信任提示、空 Peer 目录和服务撤回。使用 `pnpm node:discovery-smoke` 运行。 [ADR 0016](docs/decisions/0016-lan-discovery-hints.zh.md)
 
 - 对可选 mDNS/DNS-SD 提示进行实地验证。配置式 rendezvous 和有界 Peer 交换仍在计划中。
 - 分开发现、查询扩展和反熵预算；不增加应用层路由器或正文洪泛。

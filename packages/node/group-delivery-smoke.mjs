@@ -13,11 +13,12 @@ const catchup = process.argv.includes("--catchup");
 const discovery = process.argv.includes("--discovery");
 const work = mkdtempSync(join(tmpdir(), "linko-group-delivery-"));
 const lab = "linko-group-" + randomBytes(6).toString("hex");
+const otherLab = lab + "-other";
 const image = process.env.LINKO_TEST_NODE_IMAGE ?? "node:24.22.3-bookworm-slim";
 const a = { name: lab + "-a", id: "device-a", principal: "person:a" };
 const b = { name: lab + "-b", id: "device-b", principal: "person:b" };
 const c = { name: lab + "-c", id: "device-c", principal: "person:c" };
-const devices = fanout || catchup ? [a, b, c] : [a, b];
+const devices = fanout || catchup || discovery ? [a, b, c] : [a, b];
 const groupId = fanout ? "group:fanout-fixture" : "group:pair-fixture";
 const membershipPath = "/v1/groups/membership";
 const inspectionPath = membershipPath + "?groupId=" + encodeURIComponent(groupId);
@@ -25,7 +26,7 @@ const signer = { principalId: "person:authority", deviceId: "device-authority" }
 const authority = generateKeyPairSync("ed25519");
 const pairingSecrets = new Map();
 const containers = new Set();
-let hasNetwork = false;
+const networks = [];
 let paused;
 
 function docker(...args) {
@@ -90,7 +91,9 @@ function runDevice(device, peers, app, groups, peerWss = true) {
   })) }));
   const uid = process.getuid?.();
   const gid = process.getgid?.();
-  docker("create", "--name", device.name, "--network", lab, "--cap-drop", "ALL",
+  const bridges = [discovery && device === c ? otherLab : lab];
+  if (discovery && device === a) bridges.push(otherLab);
+  docker("create", "--name", device.name, ...bridges.flatMap((bridge) => ["--network", bridge]), "--cap-drop", "ALL",
     "--security-opt", "no-new-privileges",
     ...(uid === undefined || gid === undefined ? [] : ["--user", uid + ":" + gid]),
     "--mount", "type=bind,source=" + app + ",target=/app,readonly",
@@ -120,6 +123,24 @@ function request(device, path, input, expected = 200) {
     "--", path, input === undefined ? "" : JSON.stringify(input)));
   assert.equal(status, expected, device.id + " " + path + " " + JSON.stringify(body));
   return body;
+}
+
+function requestMembership(device, source, cursor) {
+  const code = `
+    import { readFileSync } from "node:fs";
+    import { GROUP_COMMITS_PATH, postPairedJson } from "/app/dist/peer-transport.js";
+    const [sourceId, cursor] = process.argv.slice(1);
+    const { peers } = JSON.parse(readFileSync("/data/peers.json", "utf8"));
+    const source = peers.find(({ peerId }) => peerId === sourceId);
+    try {
+      const page = await postPairedJson(source, GROUP_COMMITS_PATH, JSON.parse(cursor), AbortSignal.timeout(3000));
+      console.log(JSON.stringify({ hashes: page.commits.map(({ commitHash }) => commitHash) }));
+    } catch (error) {
+      console.log(JSON.stringify({ error: error.message }));
+    }
+  `;
+  return JSON.parse(docker("exec", device.name, "node", "--input-type=module", "-e", code,
+    "--", source.id, JSON.stringify(cursor)));
 }
 
 async function waitFor(label, check, timeoutMs = 25_000) {
@@ -311,11 +332,38 @@ async function testCatchup(membership) {
     assert.equal(inbox(device, sent.eventId).length, 1);
   }
   console.log("Three nodes bootstrapped signed membership, recovered two missing commits after a network cut, and delivered at the restored head");
+
+  const cursor = { groupId, sequence: 0, headHash: null };
+  assert.deepEqual(requestMembership(b, a, cursor), { hashes: [membership.commitHash, removed.commitHash, restored.commitHash] });
+  const revoked = signedCommit(4, restored.commitHash, [{ kind: "remove", principalId: b.principal, deviceId: b.id }]);
+  assert.equal(request(a, membershipPath, revoked).headHash, revoked.commitHash);
+  assert.deepEqual(requestMembership(b, a, cursor), { error: "peer returned 404" });
+  assert.equal(request(b, inspectionPath).headHash, restored.commitHash);
+  await waitFor("remaining recipient applies revocation", () => request(c, inspectionPath).headHash === revoked.commitHash);
+  const afterRevocation = post(a, "after-member-revocation");
+  await confirmed(a, afterRevocation.eventId, c.id);
+  assert.deepEqual(eventJobs(a, afterRevocation.eventId).map((item) => item.peerId), [c.id]);
+  assert.equal(inbox(c, afterRevocation.eventId).length, 1);
+  assert.deepEqual(inbox(b, afterRevocation.eventId), []);
+  console.log("An authenticated removed device lost access to signed history and new delivery while the remaining member caught up");
+}
+
+function addressOn(device, bridge) {
+  return docker("inspect", "--format", "{{(index .NetworkSettings.Networks " + JSON.stringify(bridge) + ").IPAddress}}", device.name);
 }
 
 async function testDiscovery() {
-  const addresses = [a, b].map((device) => docker("inspect", "--format",
-    "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", device.name));
+  const addresses = [a, b].map((device) => addressOn(device, lab));
+  const otherAddress = addressOn(a, otherLab);
+  assert.ok(otherAddress && otherAddress !== addresses[0]);
+  docker("exec", c.name, "node", "--input-type=module", "-e", `
+    import { connect } from "node:net";
+    import { once } from "node:events";
+    const socket = connect(8788, process.argv[1]);
+    try { await once(socket, "connect", { signal: AbortSignal.timeout(3000) }); }
+    finally { socket.destroy(); }
+  `, "--", otherAddress);
+  await waitFor("mDNS active on the second bridge", () => request(c, "/v1/discovery").active);
   for (const [index, device] of [a, b].entries()) {
     const endpoint = "https://" + addresses[1 - index] + ":8788";
     const discovered = await waitFor("multicast hint at " + device.id, () => {
@@ -323,15 +371,18 @@ async function testDiscovery() {
       return result.active && result.hints.find((hint) => hint.endpoint === endpoint);
     });
     assert.equal(discovered.version, "1");
+    assert.deepEqual(request(device, "/v1/discovery").hints.map((hint) => hint.endpoint), [endpoint]);
     assert.deepEqual(request(device, "/v1/peers").peers, []);
     const forgedSend = request(device, "/v1/send", {
       peerId: endpoint, clientId: "discovery", commandId: "still-unpaired", envelope: {},
     }, 404);
     assert.equal(forgedSend.error.code, "PEER_NOT_FOUND");
   }
+  assert.deepEqual(request(c, "/v1/discovery"), { active: true, hints: [] });
+  assert.deepEqual(request(c, "/v1/peers").peers, []);
   docker("stop", "--time", "5", b.name);
   await waitFor("goodbye removes the stopped peer", () => request(a, "/v1/discovery").hints.length === 0);
-  console.log("Two Rust discovery helpers exchanged live mDNS hints, retained empty peer directories, and removed a stopped peer");
+  console.log("Rust discovery helpers exchanged hints on the selected bridge, excluded a reachable second bridge, and removed a stopped peer");
 }
 
 try {
@@ -342,8 +393,10 @@ try {
     authority: { ...signer, publicKey: authority.publicKey.export({ type: "spki", format: "pem" }) },
     deviceKeys: Object.fromEntries(devices.map((device) => [device.id, device.publicKey])),
   }];
-  docker("network", "create", "--internal", lab);
-  hasNetwork = true;
+  for (const bridge of discovery ? [lab, otherLab] : [lab]) {
+    docker("network", "create", "--internal", bridge);
+    networks.push(bridge);
+  }
   for (const device of devices) {
     const peers = discovery ? [] : devices.filter((peer) => peer !== device);
     const profiles = catchup && device !== a
@@ -375,6 +428,6 @@ try {
 } finally {
   if (paused) docker("unpause", paused.name);
   if (containers.size > 0) docker("rm", "-f", ...Array.from(containers, (device) => device.name));
-  if (hasNetwork) docker("network", "rm", lab);
+  for (const bridge of networks) docker("network", "rm", bridge);
   rmSync(work, { recursive: true, force: true });
 }

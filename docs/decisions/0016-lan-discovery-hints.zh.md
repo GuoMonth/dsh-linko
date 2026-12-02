@@ -12,4 +12,4 @@ Node 进程最多保留 64 条非信任提示，按端点去重。辅助进程�
 
 ## 证据
 
-Docker 用例在隔离的 IPv4 网桥上实际发送组播，验证两个节点可以互相发现，且 Peer 目录各自保持为空。现场测量仍需代表性的有线和 Wi-Fi 网络。 [传输规格](../specs/0003-lan-sync-and-transport.zh.md#配对与发现) · [mdns-sd](https://docs.rs/mdns-sd/) · [DNS-SD](https://www.rfc-editor.org/rfc/rfc6763)
+Docker 用例在两个隔离的 IPv4 网桥上实际发送组播。接入两个网桥的节点与指定网桥上的节点相互发现。第三个节点能从另一个网桥连到双网卡节点的 TLS 端口，但收不到发现提示。Peer 目录保持为空。现场测量仍需代表性的有线和 Wi-Fi 网络。 [传输规格](../specs/0003-lan-sync-and-transport.zh.md#配对与发现) · [mdns-sd](https://docs.rs/mdns-sd/) · [DNS-SD](https://www.rfc-editor.org/rfc/rfc6763)

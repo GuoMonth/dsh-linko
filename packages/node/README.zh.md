@@ -87,7 +87,7 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 
 将 `LINKO_DISCOVERY_INTERFACE` 设为本地非回环 IPv4 地址，或只拥有一个此类地址的接口名。TLS Peer 监听器须绑定该地址或 `0.0.0.0`。辅助进程公布该地址和监听器实际使用的 HTTPS 端口。回环 `GET /v1/discovery` 返回 `active` 及最多 64 条包含 `endpoint` 和 `version` 的提示。库按 DNS-SD 有效期移除过期或已撤回的服务。辅助进程不可用或退出时，发现转为未运行，Peer 监听器仍可使用。显式配对继续使用证书和 Bearer 配置。
 
-`pnpm node:discovery-smoke` 在隔离的 Docker 网桥上验证组播提示、空 Peer 目录和正常停机时的服务撤回。运行前安装对应的 Linux musl Rust 目标。 [Rust 配置](../../CONTRIBUTING.zh.md#rust-工具链)
+`pnpm node:discovery-smoke` 使用两个隔离 Docker 网桥上的三个容器，验证双网卡节点在指定接口上的组播提示、空 Peer 目录和正常停机时的服务撤回。运行前安装对应的 Linux musl Rust 目标。 [Rust 配置](../../CONTRIBUTING.zh.md#rust-工具链)
 
 ## 本地能力授权
 

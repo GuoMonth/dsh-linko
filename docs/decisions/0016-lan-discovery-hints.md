@@ -12,4 +12,4 @@ The Node process owns up to 64 untrusted hints, deduplicated by endpoint. The he
 
 ## Evidence
 
-The Docker fixture exercises multicast on an isolated IPv4 bridge and verifies that each node discovers the other with an empty peer directory. Field measurements still need representative wired and Wi-Fi networks. [Transport specification](../specs/0003-lan-sync-and-transport.md#pairing-and-discovery) · [mdns-sd](https://docs.rs/mdns-sd/) · [DNS-SD](https://www.rfc-editor.org/rfc/rfc6763)
+The Docker fixture exercises multicast on two isolated IPv4 bridges. A node attached to both discovers and is discovered by a node on the selected bridge. A third node can reach its TLS endpoint on the second bridge and receives no hint there. Discovery leaves the peer directories empty. Field measurements still need representative wired and Wi-Fi networks. [Transport specification](../specs/0003-lan-sync-and-transport.md#pairing-and-discovery) · [mdns-sd](https://docs.rs/mdns-sd/) · [DNS-SD](https://www.rfc-editor.org/rfc/rfc6763)
