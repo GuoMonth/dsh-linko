@@ -44,6 +44,7 @@ const paired = [
   'docs/decisions/0019-retryable-mls-reads.md',
   'docs/decisions/0020-bounded-group-outbox-admission.md',
   'docs/decisions/0021-mls-fresh-device-rejoin.md',
+  'docs/decisions/0022-sqlcipher-mls-state.md',
   'experiments/mls-offline/README.md'
 ];
 

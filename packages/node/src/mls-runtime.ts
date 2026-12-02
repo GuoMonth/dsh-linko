@@ -18,7 +18,12 @@ export class MlsRuntime {
   private readonly statePath: string;
   private readonly key: KeyObject;
 
-  constructor(private readonly helper: string, directory: string, key: KeyObject | undefined, private readonly readKeyPath?: string) {
+  constructor(
+    private readonly helper: string,
+    directory: string,
+    key: KeyObject | undefined,
+    private readonly keyFiles: { read?: string | undefined; state?: string | undefined } = {},
+  ) {
     const state = lstatSync(directory);
     if (!state.isDirectory() || (state.mode & 0o077) !== 0 || state.uid !== process.getuid?.()) {
       throw new TypeError("MLS state must use a private directory owned by this user");
@@ -50,21 +55,25 @@ export class MlsRuntime {
     return result;
   }
 
-  private readKey(): string {
-    const unavailable = () => new StoreError("MLS_READ_KEY_UNAVAILABLE", "MLS open needs a private 32-byte local read key", 409);
-    if (!this.readKeyPath) throw unavailable();
+  private readPrivateKey(path: string | undefined, use: "read" | "state"): string {
+    const unavailable = new StoreError(
+      use === "read" ? "MLS_READ_KEY_UNAVAILABLE" : "MLS_STATE_KEY_UNAVAILABLE",
+      `MLS requires a private 32-byte local ${use} key`,
+      409,
+    );
+    if (!path) throw unavailable;
     let fd: number | undefined;
     const bytes = Buffer.alloc(33);
     try {
-      fd = openSync(this.readKeyPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.size !== 32 || (stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.()) {
-        throw unavailable();
+        throw unavailable;
       }
-      if (readSync(fd, bytes, 0, bytes.length, null) !== 32) throw unavailable();
+      if (readSync(fd, bytes, 0, bytes.length, null) !== 32) throw unavailable;
       return bytes.subarray(0, 32).toString("base64url");
     } catch {
-      throw unavailable();
+      throw unavailable;
     } finally {
       bytes.fill(0);
       if (fd !== undefined) closeSync(fd);
@@ -138,8 +147,12 @@ export class MlsRuntime {
     if (!jwk.d || !jwk.x || roster.members.find((member) => member.deviceId === store.nodeId)?.publicKey !== jwk.x) {
       throw new StoreError("GROUP_SIGNING_KEY_REQUIRED", "MLS requires the provisioned local signing key", 403);
     }
-    const readKey = command.operation === "open" ? { readKey: this.readKey() } : {};
-    const result = await this.call({ ...roster, ...command, ...readKey, deviceId: store.nodeId, signingSeed: jwk.d });
+    const readKey = command.operation === "open" ? this.readPrivateKey(this.keyFiles.read, "read") : undefined;
+    const stateKey = this.keyFiles.state ? this.readPrivateKey(this.keyFiles.state, "state") : undefined;
+    if (readKey !== undefined && readKey === stateKey) {
+      throw new StoreError("MLS_KEY_REUSE", "MLS state and read keys must differ", 409);
+    }
+    const result = await this.call({ ...roster, ...command, readKey, stateKey, deviceId: store.nodeId, signingSeed: jwk.d });
     if (store.isClosed) throw new StoreError("MLS_HELPER_FAILED", "node is closing", 503);
     store.groups.mlsRoster(groupId, store.nodeId, headHash);
     return { roster: { ...roster, principalId }, result };

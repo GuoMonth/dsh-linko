@@ -9,14 +9,13 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     env,
-    fs::OpenOptions,
     io::{self, Read},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    time::Duration,
+    path::Path,
 };
 use tls_codec::Deserialize as TlsDeserialize;
 
 mod read_cache;
+mod state_database;
 use read_cache::{ReadCache, ReadScope};
 
 const SUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
@@ -71,6 +70,7 @@ struct Request {
     coordinator: String,
     device_id: String,
     signing_seed: String,
+    state_key: Option<String>,
     members: Vec<DeviceKey>,
     #[serde(flatten)]
     command: Command,
@@ -610,21 +610,7 @@ fn run() -> Result<Value> {
     let path = env::args_os().nth(1).ok_or("state_path_required")?;
     let request: Request =
         serde_json::from_reader(io::stdin().take(MAX_INPUT)).map_err(|_| "invalid_request")?;
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|_| "storage_failed")?;
-    let metadata = file.metadata().map_err(|_| "storage_failed")?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err("private_storage_required");
-    }
-    let mut db = Connection::open(path).map_err(|_| "storage_failed")?;
-    db.busy_timeout(Duration::from_millis(1500))
-        .map_err(|_| "storage_failed")?;
-    db.pragma_update(None, "secure_delete", true)
-        .map_err(|_| "storage_failed")?;
+    let mut db = state_database::open(Path::new(&path), request.state_key.as_deref())?;
     SqliteStorageProvider::<JsonCodec, _>::new(&mut db)
         .run_migrations()
         .map_err(|_| "storage_failed")?;

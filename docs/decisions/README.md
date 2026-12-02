@@ -25,3 +25,4 @@ Decision records capture choices that affect the product boundary, protocol, or 
 - [0019 Retryable MLS reads](0019-retryable-mls-reads.md)
 - [0020 Bounded group outbox admission](0020-bounded-group-outbox-admission.md)
 - [0021 MLS rejoin with a fresh device](0021-mls-fresh-device-rejoin.md)
+- [0022 SQLCipher for MLS state](0022-sqlcipher-mls-state.md)

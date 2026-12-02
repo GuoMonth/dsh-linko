@@ -88,7 +88,8 @@ The offline experiment uses OpenMLS 0.9.2 to exercise serialized Welcome, missed
 - An opt-in worker recovers one signed removal commit from the paired coordinator. The real-node fixture restarts the coordinator and an offline recipient, verifies automatic catch-up and denial to the removed device, and checks unread old-epoch ciphertext. [ADR 0018](docs/decisions/0018-automatic-mls-removal-catchup.md)
 - Current-epoch reads can retry the same event after a lost response. The fixture forces a SQLite write failure, drops a response after commit, and restarts the recipient. It verifies recovery from encrypted local results and denial of a wire replay under another event ID. [ADR 0019](docs/decisions/0019-retryable-mls-reads.md)
 - A removed principal can rejoin on a fresh provisioned device. The node fixture verifies restart, denial of historical decryption to the new device, and continued denial of current content to the original device. [ADR 0021](docs/decisions/0021-mls-fresh-device-rejoin.md)
-- Define automatic bootstrap and distribution for later roster changes, retained history, protected key storage and backup, and user-visible recovery before release.
+- An opt-in SQLCipher profile protects the local MLS state database. The fixture restarts an encrypted device and verifies missing and wrong keys fail without modifying the database. [ADR 0022](docs/decisions/0022-sqlcipher-mls-state.md)
+- Define automatic bootstrap and distribution for later roster changes, retained history, encrypted export and backup, protected key custody, and user-visible recovery before release.
 - Verify that a relay stores only ciphertext and that the client exposes recovery and unavailability states.
 
 Release requires passing key lifecycle, removal, offline recovery, and relay ciphertext tests.
