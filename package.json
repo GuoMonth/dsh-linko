@@ -26,7 +26,7 @@
     "node:discovery:build": "cargo build --locked --release --manifest-path native/discovery/Cargo.toml --target-dir native/discovery/target",
     "node:discovery-smoke": "pnpm node:build && node packages/node/group-delivery-smoke.mjs --discovery",
     "node:mls:build": "cargo build --locked --manifest-path native/mls/Cargo.toml --target-dir native/mls/target",
-    "node:mls-smoke": "pnpm node:mls:build && pnpm node:build && node packages/node/mls-smoke.mjs",
+    "node:mls-smoke": "pnpm node:mls:build && pnpm node:build && node packages/node/mls-smoke.mjs && node packages/node/mls-smoke.mjs --manual",
     "bridge:build": "tsc -p packages/bridge/tsconfig.json",
     "bridge:contract:smoke": "pnpm node:build && pnpm bridge:build && node packages/bridge/contract-smoke.mjs",
     "contract:smoke": "pnpm web:build && pnpm node:build && node packages/node/contract-smoke.mjs",

@@ -4,6 +4,8 @@ English | [中文](0017-restartable-mls-experiment.zh.md)
 
 Accepted for an opt-in prototype with two or three paired devices.
 
+ADR 0018 adds automatic delivery for the supported signed removal. [Removal catch-up](0018-automatic-mls-removal-catchup.md)
+
 ## Decision
 
 Use OpenMLS for KeyPackages, Welcome, epoch changes, and private application messages. Use its SQLite storage provider to persist group state. A local Rust helper shares a SQLite transaction between OpenMLS and the signed roster head. Persist the latest control request and response in that transaction so an identical retry can recover a lost Welcome or removal commit.

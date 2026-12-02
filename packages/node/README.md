@@ -109,6 +109,8 @@ Send JSON to loopback `POST /v1/groups/mls`. Include `groupId`, the current sign
 
 The coordinator and recipients can repeat their latest exact control command after restart. A delayed recipient accepts the current signed roster, then applies the matching MLS commit before opening the new epoch. The experiment retains zero past application epochs. Inspect `error.reason` to distinguish missing state, an epoch mismatch, and a rejected MLS message. [Decision](../../docs/decisions/0017-restartable-mls-experiment.md)
 
+For automatic removal recovery, set `mlsRemovalCatchup: true` on the coordinator and recipients. Explicitly pair each recipient with the coordinator and keep its usual signed membership source or import the signed roster locally. After bootstrap, use the signed membership API for the one supported removal. The coordinator prepares the commit and retained devices pull it from the coordinator. Use `GET /v1/groups/mls?groupId=…` or `GET /v1/groups/mls?eventId=…` to inspect readiness. The smoke command exercises both automatic recovery and manual import. [Recovery protocol](../../docs/specs/0004-group-chat-and-e2ee.md#automatic-mls-removal-catch-up)
+
 ## Local capability grants
 
 Inspect the exact request in the inbox, including its event ID, action ID, capability, peer scope, and byte count. To allow approval, put a grant in an owner-readable JSON file such as `.linko/action-policy.json`. Replace the example event ID, peer, and expiry with those for the request.

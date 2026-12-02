@@ -85,7 +85,8 @@ The two-device prototype, per-recipient three-node delivery, and signed membersh
 The offline experiment uses OpenMLS 0.9.2 to exercise serialized Welcome, missed epoch commits, removal, rejection of old-epoch messages, and rejoin with fresh keys. [Offline experiment](experiments/mls-offline/README.md)
 
 - The opt-in node experiment uses the same OpenMLS version and its SQLite storage provider. `pnpm node:mls-smoke` verifies three paired nodes, forced restart, signed removal, delayed epoch application, and ciphertext in the event store and outbox. [ADR 0017](docs/decisions/0017-restartable-mls-experiment.md)
-- Define automatic control delivery, retained history and recovery, in-node rejoin, protected key storage and backup, and user-visible recovery before release.
+- An opt-in worker recovers one signed removal commit from the paired coordinator. The real-node fixture restarts the coordinator and an offline recipient, verifies automatic catch-up and denial to the removed device, and checks unread old-epoch ciphertext. [ADR 0018](docs/decisions/0018-automatic-mls-removal-catchup.md)
+- Define automatic bootstrap and later roster changes, reliable repeated reads and retained history, in-node rejoin, protected key storage and backup, and user-visible recovery before release.
 - Verify that a relay stores only ciphertext and that the client exposes recovery and unavailability states.
 
 Release requires passing key lifecycle, removal, offline recovery, and relay ciphertext tests.

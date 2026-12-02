@@ -23,6 +23,9 @@ if (Boolean(mlsHelper) !== Boolean(mlsDirectory)) {
   throw new Error("LINKO_MLS_HELPER and LINKO_MLS_STATE_DIR must be provided together");
 }
 const mls = mlsHelper && mlsDirectory ? new MlsRuntime(mlsHelper, mlsDirectory, groupSigningKey) : undefined;
+if (!mls && groupProfiles.some((profile) => profile.mlsRemovalCatchup)) {
+  throw new Error("MLS removal catch-up requires the local MLS helper");
+}
 const store = new NodeStore({ peers, actionGrants, groupProfiles, groupSigningKey });
 const peerWss = process.env.LINKO_PEER_WSS !== "0";
 const keyPath = process.env.LINKO_TLS_KEY;
@@ -37,7 +40,7 @@ const discovery = discoverySetting === undefined ? undefined : await import("./d
   return new LanDiscovery(link, process.env.LINKO_DISCOVERY_HELPER);
 });
 const localServer = createNodeServer({ store, peerWss, discovery, mls });
-const peerServer = keyPath && certPath ? createPeerServer({ store, peerWss, tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) } }) : null;
+const peerServer = keyPath && certPath ? createPeerServer({ store, peerWss, mls, tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) } }) : null;
 
 let closed = false;
 function shutdown(): void {

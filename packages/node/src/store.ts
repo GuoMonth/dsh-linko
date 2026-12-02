@@ -251,6 +251,11 @@ export class NodeStore {
     for (const { peerId } of this.groups.sources()) {
       if (peerId === this.nodeId || !this.peerMap.has(peerId)) throw new TypeError("membership source must be a paired remote node");
     }
+    for (const { coordinator } of this.groups.mlsCatchupGroups()) {
+      if (coordinator !== this.nodeId && !this.peerMap.has(coordinator)) {
+        throw new TypeError("MLS removal catch-up coordinator must be a paired node");
+      }
+    }
     this.initializeOutbox();
   }
 

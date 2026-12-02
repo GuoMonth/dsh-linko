@@ -63,6 +63,7 @@ struct Request {
     group_id: String,
     sequence: u64,
     head_hash: String,
+    parent_hash: Option<String>,
     coordinator: String,
     device_id: String,
     signing_seed: String,
@@ -86,6 +87,8 @@ enum Command {
     Join { welcome: String },
     Remove,
     Apply { commit: String },
+    Status,
+    ExportRemoval,
     Encrypt { content: Value },
     Open { sender: String, ciphertext: String },
 }
@@ -320,7 +323,9 @@ impl Request {
         if epoch.sequence == self.sequence {
             return self.repeat_epoch(&epoch);
         }
-        if epoch.sequence.checked_add(1) != Some(self.sequence) {
+        if epoch.sequence.checked_add(1) != Some(self.sequence)
+            || self.parent_hash.as_deref() != Some(epoch.head_hash.as_str())
+        {
             return Err("epoch_mismatch");
         }
         let mut group = self.load(provider)?;
@@ -430,6 +435,41 @@ impl Request {
         }
     }
 
+    fn status(&self, provider: &Provider) -> Result<Value> {
+        let Some(epoch) = self.epoch(provider.db)? else {
+            return Ok(json!({ "sequence": 0, "headHash": null }));
+        };
+        let group = self.load(provider)?;
+        if group.epoch().as_u64() != epoch.sequence {
+            return Err("epoch_mismatch");
+        }
+        if epoch.head_hash == self.head_hash && epoch.sequence == self.sequence {
+            self.check_roster(group.members())?;
+        }
+        Ok(json!({ "sequence": epoch.sequence, "headHash": epoch.head_hash }))
+    }
+
+    fn export_removal(&self, provider: &Provider) -> Result<Value> {
+        if self.device_id != self.coordinator {
+            return Err("coordinator_required");
+        }
+        let epoch = self.epoch(provider.db)?.ok_or("removal_unavailable")?;
+        let removal =
+            serde_json::to_string(&Command::Remove).map_err(|_| "serialization_failed")?;
+        if epoch.sequence != self.sequence
+            || epoch.head_hash != self.head_hash
+            || epoch.input != removal
+        {
+            return Err("removal_unavailable");
+        }
+        let group = self.load(provider)?;
+        if group.epoch().as_u64() != epoch.sequence {
+            return Err("epoch_mismatch");
+        }
+        self.check_roster(group.members())?;
+        serde_json::from_str(&epoch.output).map_err(|_| "storage_failed")
+    }
+
     fn execute(&self, provider: &Provider) -> Result<Value> {
         if !(2..=3).contains(&self.members.len())
             || self.sequence == 0
@@ -465,6 +505,8 @@ impl Request {
             Command::Join { welcome } => self.join(provider, welcome),
             Command::Remove => self.advance(provider, &signer, None),
             Command::Apply { commit } => self.advance(provider, &signer, Some(commit)),
+            Command::Status => self.status(provider),
+            Command::ExportRemoval => self.export_removal(provider),
             Command::Encrypt { .. } | Command::Open { .. } => self.message(provider, &signer),
         }
     }

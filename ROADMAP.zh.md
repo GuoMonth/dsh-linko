@@ -85,7 +85,8 @@
 离线实验用 OpenMLS 0.9.2 验证了序列化 Welcome、补齐缺失纪元提交、成员移除、拒绝旧纪元消息，以及用新密钥重新加入。 [离线实验](experiments/mls-offline/README.zh.md)
 
 - 可选节点实验复用相同的 OpenMLS 版本和 SQLite 存储。`pnpm node:mls-smoke` 验证三个真实配对节点、强制重启、签名移除、迟到纪元补取，以及事件库和 outbox 中的密文。 [ADR 0017](docs/decisions/0017-restartable-mls-experiment.zh.md)
-- 发布前定义控制提交自动投递、历史保留与恢复、节点内重新加入、受保护的密钥存储与备份，以及用户可见的恢复流程。
+- 可选补取任务从配对协调者恢复一条签名移除对应的 MLS 提交。真实节点用例重启协调者和离线收件设备，验证自动补取、拒绝已移除设备，以及未读旧纪元密文的状态。 [ADR 0018](docs/decisions/0018-automatic-mls-removal-catchup.zh.md)
+- 发布前定义自动初始化及后续名单变更、可靠重复读取和历史保留、节点内重新加入、受保护的密钥存储与备份，以及用户可见的恢复流程。
 - 验证 relay 只存储密文，客户端能显示恢复或不可用状态。
 
 发布需要通过密钥生命周期、移除、离线恢复和 relay 密文测试。
