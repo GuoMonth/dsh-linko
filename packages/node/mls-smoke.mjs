@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -35,7 +35,7 @@ function publicPem(keys) {
 
 function prepare(device) {
   mkdirSync(device.directory, { mode: 0o700 });
-  device.state = join(device.directory, "mls");
+  device.state = join(device.directory, device === fresh ? "mls state #?" : "mls");
   mkdirSync(device.state, { mode: 0o700 });
   device.db = join(device.directory, "node.sqlite");
   device.readKeyPath = join(device.directory, "read.key");
@@ -104,15 +104,15 @@ async function stop(device, signal = "SIGTERM") {
   await closed;
 }
 
-async function until(label, check) {
-  const deadline = performance.now() + 15_000;
+async function until(label, check, { timeout = 15_000, interval = 50 } = {}) {
+  const deadline = performance.now() + timeout;
   let lastError;
   while (performance.now() < deadline) {
     try {
       const result = await check();
       if (result) return result;
     } catch (error) { lastError = error; }
-    await delay(50);
+    await delay(interval);
   }
   throw new Error(label + " timed out", { cause: lastError });
 }
@@ -153,10 +153,12 @@ function mlsStatus(device, eventId) {
 }
 
 async function observeReady(device, head) {
+  // Status uses the same helper as catch-up. Leave time for backoff when
+  // a probe overlaps the worker on a slow runner.
   return until("MLS state ready on " + device.id, async () => {
     const status = await mlsStatus(device);
     return status.state === "ready" && status.headHash === head.commitHash;
-  });
+  }, { timeout: 45_000, interval: 375 });
 }
 
 function pullRemoval(device, coordinator, head) {
@@ -296,6 +298,47 @@ async function verifyEncryptedState(head) {
   assert.deepEqual(readFileSync(path), sealed);
 }
 
+async function switchToExport(device, head) {
+  await stop(device);
+  const source = join(device.state, "mls.sqlite");
+  const original = readFileSync(source);
+  const targetDirectory = join(device.directory, "sealed state #?");
+  mkdirSync(targetDirectory, { mode: 0o700 });
+  const target = join(targetDirectory, "mls.sqlite");
+  const keyPath = join(device.directory, "export.key");
+  ownFile(keyPath, randomBytes(32));
+  const exportState = (sourceKey, destination = target) => spawnSync(
+    process.execPath, [join(import.meta.dirname, "mls-state-export.mjs"), source, destination],
+    {
+      env: { LINKO_MLS_EXPORT_KEY_FILE: keyPath, ...(sourceKey ? { LINKO_MLS_STATE_KEY_FILE: sourceKey } : {}) },
+      encoding: "utf8", timeout: 10_000,
+    },
+  );
+  if (device.stateKeyPath) {
+    const wrong = exportState(keyPath);
+    assert.equal(wrong.status, 1);
+    assert.equal(wrong.stderr.trim(), "source_unlock_failed");
+    assert.equal(existsSync(target), false);
+  }
+  const refusedSource = exportState(device.stateKeyPath, source);
+  assert.equal(refusedSource.status, 1);
+  assert.equal(refusedSource.stderr.trim(), "export_exists");
+  const result = exportState(device.stateKeyPath);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { exported: true, epochs: 1 });
+  const sealed = readFileSync(target);
+  const duplicate = exportState(device.stateKeyPath);
+  assert.equal(duplicate.status, 1);
+  assert.equal(duplicate.stderr.trim(), "export_exists");
+  assert.deepEqual(readFileSync(target), sealed);
+  assert.deepEqual(readFileSync(source), original);
+  assert.notEqual(sealed.subarray(0, 16).toString("ascii"), "SQLite format 3\0");
+  device.state = targetDirectory;
+  device.stateKeyPath = keyPath;
+  await start(device);
+  await observeReady(device, head);
+}
+
 async function verifyRejoin({ removal, bootstrap, oldPackage, oldWelcome, beforeRejoin, beforeEventId }) {
   const rejoin = membership(3, removal.commitHash, [{ kind: "add", principalId: fresh.principal, deviceId: fresh.id }]);
   await request(a, "/v1/groups/membership", rejoin);
@@ -343,8 +386,17 @@ async function verifyRejoin({ removal, bootstrap, oldPackage, oldWelcome, before
   assert.deepEqual(readFileSync(legacyState), legacyBytes);
   assert.deepEqual(await control(fresh, "open", rejoin, { eventId: result.eventId }), { content });
   assert.deepEqual(nativeOpen(c, bootstrap, initialDevices, envelope, result.eventId), { error: "message_rejected" });
+  await switchToExport(a, rejoin);
+  await switchToExport(fresh, rejoin);
+  assert.deepEqual(await control(fresh, "open", rejoin, { eventId: result.eventId }), { content });
+  const afterExport = { text: "post after offline encrypted handover" };
+  const sealed = (await control(a, "encrypt", rejoin, { content: afterExport })).envelope;
+  const moved = await deliver(a, sealed, "after-export");
+  await confirmed(moved.eventId, [b.id, fresh.id]);
+  assert.deepEqual(await control(fresh, "open", rejoin, { eventId: moved.eventId }), { content: afterExport });
   console.log("A fresh device rejoined the same principal, survived restart, and decrypted only post-join content");
   console.log("SQLCipher protected the fresh device's MLS state and refused missing and wrong keys without modifying either database");
+  console.log("SQLCipher exported plaintext and encrypted MLS state for an offline handover without rewriting the source");
 }
 
 try {

@@ -72,7 +72,7 @@ pub fn open(path: &Path, encoded_key: Option<&str>) -> Result<Connection> {
     Ok(connection)
 }
 
-fn decode_key(value: &str) -> Result<String> {
+pub(crate) fn decode_key(value: &str) -> Result<String> {
     let key = URL_SAFE_NO_PAD
         .decode(value)
         .map_err(|_| "state_key_invalid")?;

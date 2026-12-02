@@ -26,3 +26,4 @@
 - [0020 有界群 outbox 入队](0020-bounded-group-outbox-admission.zh.md)
 - [0021 使用新设备重入 MLS 群](0021-mls-fresh-device-rejoin.zh.md)
 - [0022 使用 SQLCipher 保护 MLS 状态](0022-sqlcipher-mls-state.zh.md)
+- [0023 加密导出 MLS 状态](0023-encrypted-mls-state-export.zh.md)

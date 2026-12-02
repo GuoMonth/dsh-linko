@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import type { KeyObject } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { policyRecord } from "./agent-policy.js";
 import type { MlsRemoval } from "./group-membership.js";
 import { MLS_ENVELOPE_FORMAT, mlsCiphertext, mlsEnvelope } from "./mls-envelope.js";
+import { readMlsKeyFile } from "./mls-key-file.js";
 import { MLS_REMOVAL_PATH, postPairedJson } from "./peer-transport.js";
 import { StoreError } from "./store-error.js";
 import type { NodeStore } from "./store.js";
@@ -53,31 +54,6 @@ export class MlsRuntime {
       return { envelope: mlsEnvelope(roster.principalId, roster.headHash, result.ciphertext) };
     }
     return result;
-  }
-
-  private readPrivateKey(path: string | undefined, use: "read" | "state"): string {
-    const unavailable = new StoreError(
-      use === "read" ? "MLS_READ_KEY_UNAVAILABLE" : "MLS_STATE_KEY_UNAVAILABLE",
-      `MLS requires a private 32-byte local ${use} key`,
-      409,
-    );
-    if (!path) throw unavailable;
-    let fd: number | undefined;
-    const bytes = Buffer.alloc(33);
-    try {
-      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.size !== 32 || (stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.()) {
-        throw unavailable;
-      }
-      if (readSync(fd, bytes, 0, bytes.length, null) !== 32) throw unavailable;
-      return bytes.subarray(0, 32).toString("base64url");
-    } catch {
-      throw unavailable;
-    } finally {
-      bytes.fill(0);
-      if (fd !== undefined) closeSync(fd);
-    }
   }
 
   private receivedPost(store: NodeStore, eventId: unknown) {
@@ -147,8 +123,8 @@ export class MlsRuntime {
     if (!jwk.d || !jwk.x || roster.members.find((member) => member.deviceId === store.nodeId)?.publicKey !== jwk.x) {
       throw new StoreError("GROUP_SIGNING_KEY_REQUIRED", "MLS requires the provisioned local signing key", 403);
     }
-    const readKey = command.operation === "open" ? this.readPrivateKey(this.keyFiles.read, "read") : undefined;
-    const stateKey = this.keyFiles.state ? this.readPrivateKey(this.keyFiles.state, "state") : undefined;
+    const readKey = command.operation === "open" ? readMlsKeyFile(this.keyFiles.read, "read") : undefined;
+    const stateKey = this.keyFiles.state ? readMlsKeyFile(this.keyFiles.state, "state") : undefined;
     if (readKey !== undefined && readKey === stateKey) {
       throw new StoreError("MLS_KEY_REUSE", "MLS state and read keys must differ", 409);
     }

@@ -89,7 +89,8 @@ The offline experiment uses OpenMLS 0.9.2 to exercise serialized Welcome, missed
 - Current-epoch reads can retry the same event after a lost response. The fixture forces a SQLite write failure, drops a response after commit, and restarts the recipient. It verifies recovery from encrypted local results and denial of a wire replay under another event ID. [ADR 0019](docs/decisions/0019-retryable-mls-reads.md)
 - A removed principal can rejoin on a fresh provisioned device. The node fixture verifies restart, denial of historical decryption to the new device, and continued denial of current content to the original device. [ADR 0021](docs/decisions/0021-mls-fresh-device-rejoin.md)
 - An opt-in SQLCipher profile protects the local MLS state database. The fixture restarts an encrypted device and verifies missing and wrong keys fail without modifying the database. [ADR 0022](docs/decisions/0022-sqlcipher-mls-state.md)
-- Define automatic bootstrap and distribution for later roster changes, retained history, encrypted export and backup, protected key custody, and user-visible recovery before release.
+- SQLCipher exports both plaintext and encrypted state to verified encrypted copies. The fixture switches the stopped sender and recipient to their exports and checks cached reads and new delivery. [ADR 0023](docs/decisions/0023-encrypted-mls-state-export.md)
+- Define automatic bootstrap and distribution for later roster changes, retained history, stale backup recovery, protected key custody, and user-visible recovery before release.
 - Verify that a relay stores only ciphertext and that the client exposes recovery and unavailability states.
 
 Release requires passing key lifecycle, removal, offline recovery, and relay ciphertext tests.

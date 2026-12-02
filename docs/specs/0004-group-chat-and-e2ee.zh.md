@@ -88,7 +88,13 @@
 
 将 `LINKO_MLS_STATE_KEY_FILE` 设为单独生成且仅所有者可访问的 32 字节文件，用 SQLCipher 打开新的 `mls.sqlite`。该密钥须与读取结果密钥不同。辅助进程在访问 OpenMLS 存储前核验数据库密钥。已配置文件不可用时，本地操作报告 `MLS_STATE_KEY_UNAVAILABLE`。加密数据库缺少密钥时报告 `state_key_required`。密钥错误时报告 `state_unlock_failed`。
 
-在已有明文文件上配置密钥会报告 `state_migration_required`。在可显式加密导出和恢复之前，保留原文件和原配置。此配置覆盖原生 MLS 状态库。节点事件日志继续保存既有的签名密文封包。 [存储决策](../decisions/0022-sqlcipher-mls-state.zh.md)
+在已有明文文件上配置密钥会报告 `state_migration_required`。使用下方的显式离线流程创建加密副本。此配置覆盖原生 MLS 状态库。节点事件日志继续保存既有的签名密文封包。 [存储决策](../decisions/0022-sqlcipher-mls-state.zh.md)
+
+## 离线加密导出 MLS 状态
+
+`pnpm node:mls:export-state SOURCE_MLS_DB TARGET_MLS_DB` 在仅所有者可访问的目标目录中创建经过验证的加密副本。将 `LINKO_MLS_EXPORT_KEY_FILE` 指向目标 32 字节密钥文件。源已加密时设置 `LINKO_MLS_STATE_KEY_FILE`。工具以只读方式打开源，遇到已有目标时拒绝。解锁失败时不会产生目标文件，已有数据库保留原字节。
+
+同一设备交接时，先正常停止源节点，导出后让它继续保持停止。使用导出的 `mls.sqlite`、目标密钥、原节点数据库和身份，以及原读取结果密钥启动接管进程。已使用过更新状态的设备应以新设备身份重入。 [导出决策](../decisions/0023-encrypted-mls-state-export.zh.md)
 
 ## 发布前证据
 
