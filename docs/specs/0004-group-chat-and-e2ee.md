@@ -78,6 +78,12 @@ On loopback, `POST /v1/groups/mls` with `operation: "open"` accepts a received p
 
 Set `LINKO_MLS_READ_KEY_FILE` to a regular, owner-only file containing a separately generated 32-byte key. When the key is missing or unusable, open reports `MLS_READ_KEY_UNAVAILABLE`. A different key reports `read_key_mismatch` as the operation's reason. A failed write rolls back consumption. The helper admits up to 128 cached results per node, never evicts live results to admit a new read, and reports `read_cache_full` before consumption when the budget is exhausted. An expired result can no longer restore its content through open. [Local read decision](../decisions/0019-retryable-mls-reads.md)
 
+## MLS rejoin with a fresh device
+
+The experiment supports signed bootstrap, one removal, and a signed addition of the removed principal on a fresh device at sequence 3. Keep the three bootstrap public keys configured and provision the added device and its distinct key on the peers before rejoin. The retained devices first apply the removal at sequence 2. Accept the signed addition on all devices that will participate in the new epoch.
+
+The admitted device generates a KeyPackage using `key_package`. The coordinator calls `add` with that `keyPackage` and the current signed head. The helper checks the package for the admitted device and returns the persisted `commit` and `welcome`. Transfer them through the loopback workflow. Retained devices call `apply`, and the admitted device calls `join`. The sender can encrypt again once its MLS state matches the signed addition. The new device decrypts only post-join content. The removed device remains unauthorized. [Rejoin decision](../decisions/0021-mls-fresh-device-rejoin.md)
+
 ## Evidence before release
 
 Separate the delivery milestone from the E2EE milestone. The 500 profile needs 2/50/200/500-principal tests at the actual supported device count. Record p95 latency, sender/receiver bytes, queue depth, connection count, receipt amplification, and recovery time.

@@ -11,7 +11,7 @@ import type { NodeStore } from "./store.js";
 
 const MAX_REQUEST = 192 * 1024;
 const MAX_REMOVAL_REPLY = 97 * 1024;
-const operations = ["key_package", "create", "join", "remove", "apply", "encrypt"];
+const operations = ["key_package", "create", "join", "remove", "add", "apply", "encrypt"];
 
 export class MlsRuntime {
   private busy = false;
@@ -161,6 +161,10 @@ export class MlsRuntime {
       const field = operation === "join" ? "welcome" : "commit";
       if (!mlsCiphertext(input[field])) throw new StoreError("INVALID_INPUT", "operation requires a serialized MLS message");
       return { operation, [field]: input[field] };
+    }
+    if (operation === "add") {
+      if (!mlsCiphertext(input.keyPackage)) throw new StoreError("INVALID_INPUT", "add requires a serialized KeyPackage");
+      return { operation, keyPackage: input.keyPackage };
     }
     if (operation === "encrypt") {
       const bytes = JSON.stringify(input.content);

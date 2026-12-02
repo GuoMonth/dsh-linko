@@ -410,7 +410,28 @@ export class GroupMemberships {
       return { deviceId, publicKey };
     });
     const parentHash = state.accepted[state.sequence - 1]?.commit.parentHash ?? null;
-    return { ...roster.scope, parentHash, coordinator, members, principalId: roster.local.principalId };
+    const rejoinDeviceId = this.rejoinDeviceId(state, deviceKeys);
+    return { ...roster.scope, parentHash, coordinator, members, principalId: roster.local.principalId, rejoinDeviceId };
+  }
+
+  private rejoinDeviceId(state: GroupState, deviceKeys: ReadonlyMap<string, KeyObject>): string | null {
+    if (state.sequence !== 3 || state.members.length !== 3) return null;
+    const bootstrap = state.accepted[0]?.commit.operations;
+    const removal = state.accepted[1]?.commit.operations;
+    const rejoin = state.accepted[2]?.commit.operations;
+    if (bootstrap?.length !== 3 || removal?.length !== 1 || rejoin?.length !== 1) return null;
+    const removed = removal[0];
+    const added = rejoin[0];
+    if (removed?.kind !== "remove" || added?.kind !== "add" || removed.principalId !== added.principalId) return null;
+    const key = deviceKeys.get(added.deviceId);
+    if (!key) return null;
+    const newPublicKey = publicKeyDer(key);
+    for (const operation of bootstrap) {
+      if (operation.kind !== "add" || operation.deviceId === added.deviceId) return null;
+      const oldKey = deviceKeys.get(operation.deviceId);
+      if (!oldKey || newPublicKey.equals(publicKeyDer(oldKey))) return null;
+    }
+    return added.deviceId;
   }
 
   inspectMls(groupId: unknown): ReturnType<typeof view> {
