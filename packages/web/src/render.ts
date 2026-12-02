@@ -15,6 +15,7 @@
  * bundle.
  */
 
+import type { ProtectedPostResult } from './api.js';
 import {
   authorshipView,
   deriveActionState,
@@ -259,6 +260,7 @@ export interface DetailModel {
   readonly bodyText?: string | null;
   readonly bodyLoading?: boolean;
   readonly bodyError?: string | null;
+  readonly protectedPost?: ProtectedPostResult | { readonly state: 'loading' | 'offline' } | null;
 }
 
 export interface DetailHandlers {
@@ -273,6 +275,39 @@ export interface DetailHandlers {
   readonly onReply: () => void;
   readonly onLoadBody?: () => void;
   readonly onRetryBody?: () => void;
+  readonly onOpenProtected?: () => void;
+}
+
+const protectedPostCopy = {
+  initial: '加密正文需在本机打开。',
+  outbound: '请在收件设备打开加密正文。',
+  offline: '连接本机节点后即可检查加密正文。',
+  loading: '正在检查名册并打开加密正文…',
+  waiting_roster: '正在等待签名成员名单。',
+  waiting_mls: '正在等待 MLS 纪元补齐。',
+  blocked: '成员名单存在冲突，加密正文暂停打开。',
+  old_epoch: '这条消息属于已结束的纪元，正文已无法打开。',
+  unavailable: '本机节点无法打开这条加密消息。',
+  retry: '本机节点暂时无法检查加密正文。',
+};
+
+function protectedPostBody(model: DetailModel, onOpen: DetailHandlers['onOpenProtected']): HTMLElement {
+  const result = model.protectedPost;
+  if (result?.state === 'opened') {
+    return h('div', { class: 'rows' }, h('div', { class: 'row' },
+      h('div', { class: 'row__label', text: '加密正文' }),
+      h('div', { class: 'row__value row__value--quote', text: result.text }),
+    ));
+  }
+  const state = model.envelope.originPeerId === null ? 'outbound' : result?.state ?? 'initial';
+  const canOpen = ['initial', 'waiting_roster', 'waiting_mls', 'unavailable', 'retry'].includes(state);
+  return h('div', { class: 'body-fetch' },
+    h('p', { class: 'row__value--quote', role: 'status', text: protectedPostCopy[state] }),
+    canOpen && onOpen ? h('button', {
+      class: 'btn btn--small', type: 'button', id: 'open-protected-post',
+      text: state === 'initial' ? '打开加密正文' : '重试打开', onclick: onOpen,
+    }) : null,
+  );
 }
 
 function inertReference(label: string, value: string, explanation: string): HTMLElement {
@@ -588,7 +623,8 @@ export function detailView(model: DetailModel, handlers: DetailHandlers): HTMLEl
     'section',
     { class: 'section' },
     h('h3', { class: 'section__title' }, bi('内容与引用', 'Content and references')),
-    envelope.inlineBody !== null
+    envelope.protection === 'mls' ? protectedPostBody(model, handlers.onOpenProtected)
+      : envelope.inlineBody !== null
       ? h('div', { class: 'rows' }, h('div', { class: 'row' }, h('div', { class: 'row__label', text: '正文' }), h('div', { class: 'row__value row__value--quote', text: envelope.inlineBody })))
       : remoteBody ?? h('p', { class: 'row__value--quote', text: '没有正文对象。此处单独显示封面。' }),
     parentId === undefined
@@ -630,7 +666,8 @@ export function detailView(model: DetailModel, handlers: DetailHandlers): HTMLEl
         title: '提交 acknowledged 回执',
         onclick: handlers.onAcknowledge,
       }),
-      h('button', { class: 'btn btn--small', type: 'button', text: '回复', onclick: handlers.onReply }),
+      envelope.protection === 'mls' ? null
+        : h('button', { class: 'btn btn--small', type: 'button', text: '回复', onclick: handlers.onReply }),
       h('div', { class: 'decision__spacer' }),
       dismissed
         ? h('button', { class: 'btn btn--quiet btn--small', type: 'button', text: '取消搁置', onclick: handlers.onUndismiss })

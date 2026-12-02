@@ -216,5 +216,6 @@ and `LINKO_TLS_CERT`); this client only reads the resulting peer directory.
   the start; there is no local cache of the full log.
 - **Dismissals are local and bounded.** A dismissal can expire after 30 days or
   fall out of the 128-entry local ledger; expiry never changes node facts.
-- **Not an end-to-end encrypted client.** Group E2EE is a separate milestone and
-  nothing here claims otherwise.
+- **Reading protected group posts.** The inbox uses the local node's MLS status
+  and read endpoints on explicit request. Decrypted text stays in memory for
+  the selected post. Group sending uses the local MLS admin workflow.

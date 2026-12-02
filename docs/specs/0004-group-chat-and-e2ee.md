@@ -90,6 +90,12 @@ Set `mlsRejoinCatchup` alongside `mlsRemovalCatchup` on participating profiles. 
 
 The coordinator retains the single removal artifact when committing the addition and serves it through the existing removal route to devices active at both signed heads. Retained devices at epoch 1 recover sequence 2 before applying sequence 3. The admitted device starts directly at sequence 3. Earlier application epochs stay unavailable. A coordinator that completed the addition on older software may lack the earlier removal artifact. [Automatic rejoin decision](../decisions/0024-automatic-mls-rejoin.md)
 
+## Protected posts in the web inbox
+
+The inbox shows the fixed cover from sync. Opening a protected received post requires an explicit reader action. The inbox checks the local MLS status by event ID and attempts a read when the node reports the matching epoch ready. It displays pending roster or epoch recovery, a blocked head, an old epoch, and local unavailability.
+
+Keep decrypted content in memory while its message stays selected. Clear it when the reader switches messages, shows the composer, loses the node, or leaves the page. Render the content as text. Protected group sending uses the local MLS admin workflow.
+
 ## Encrypted MLS state
 
 Set `LINKO_MLS_STATE_KEY_FILE` to an owner-only, separately generated 32-byte file to open a new `mls.sqlite` with SQLCipher. The key must differ from the read-result key. The helper verifies the database key before accessing the OpenMLS provider. With a configured but unavailable file the local operation reports `MLS_STATE_KEY_UNAVAILABLE`. Without a key for an encrypted database it reports `state_key_required`. With an incorrect key it reports `state_unlock_failed`.

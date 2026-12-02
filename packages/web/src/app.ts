@@ -28,10 +28,12 @@ import {
   fetchBody,
   fetchNode,
   fetchPeers,
+  openProtectedPost,
   postReceipt,
   sendEnvelope,
   type ApiConfig,
   type NodeInfo,
+  type ProtectedPostResult,
 } from './api.js';
 import { fixtureEnvelopes } from './fixtures.js';
 import { LiveHints } from './live.js';
@@ -98,6 +100,12 @@ const POLL_HEALTHY_MS = 4_000;
 const POLL_MAX_BACKOFF_MS = 30_000;
 const TOAST_MS = 4_000;
 
+interface ProtectedPost {
+  readonly eventId: string;
+  readonly controller: AbortController;
+  result: ProtectedPostResult | { readonly state: 'loading' };
+}
+
 interface State {
   config: ApiConfig;
   connection: Connection;
@@ -130,6 +138,7 @@ interface State {
   bodyCache: BodyCache;
   bodyLoading: Set<string>;
   bodyErrors: Record<string, string>;
+  protectedPost: ProtectedPost | null;
   notificationStatus: 'unsupported' | 'default' | 'granted' | 'denied';
   /** A complete page drain establishes history; only later arrivals notify. */
   initialSyncComplete: boolean;
@@ -207,6 +216,7 @@ const state: State = {
   bodyCache: readBodyCache(),
   bodyLoading: new Set(),
   bodyErrors: {},
+  protectedPost: null,
   notificationStatus: typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
   initialSyncComplete: false,
 };
@@ -299,6 +309,24 @@ async function loadBody(envelope: Envelope): Promise<void> {
   render();
 }
 
+function discardProtectedPost(): void {
+  state.protectedPost?.controller.abort();
+  state.protectedPost = null;
+}
+
+async function loadProtectedPost(envelope: Envelope): Promise<void> {
+  if (state.connection !== 'online' || state.view !== 'inbox' || state.selectedId !== envelope.id
+    || envelope.protection !== 'mls' || envelope.originPeerId === null) return;
+  discardProtectedPost();
+  const post: ProtectedPost = { eventId: envelope.id, controller: new AbortController(), result: { state: 'loading' } };
+  state.protectedPost = post;
+  render();
+  const result = await openProtectedPost(state.config.base, post.eventId, post.controller.signal);
+  if (state.protectedPost !== post) return;
+  post.result = result;
+  render();
+}
+
 function persistCursor(cursor: string | null): void {
   state.cursor = cursor;
   if (cursor === null) remove(KEYS.cursor);
@@ -374,6 +402,7 @@ async function reconcile(): Promise<void> {
         state.selectedId = null;
         state.initialSyncComplete = false;
       }
+      if (nodeChanged) discardProtectedPost();
       if (nodeChanged || state.connection === 'offline') beginRecovery();
       state.node = node;
       state.connection = 'online';
@@ -786,6 +815,9 @@ function detailHandlersFor(envelope: Envelope): DetailHandlers {
     onRetryBody: () => {
       void loadBody(envelope);
     },
+    onOpenProtected: () => {
+      void loadProtectedPost(envelope);
+    },
   };
 }
 
@@ -993,6 +1025,8 @@ function renderDetail(now: number): void {
         bodyText: envelope.bodyObjectId === null ? null : state.bodyCache[envelope.bodyObjectId] ?? null,
         bodyLoading: envelope.bodyObjectId !== null && state.bodyLoading.has(envelope.bodyObjectId),
         bodyError: envelope.bodyObjectId === null ? null : state.bodyErrors[envelope.bodyObjectId] ?? null,
+        protectedPost: state.connection !== 'online' ? { state: 'offline' }
+          : state.protectedPost?.eventId === envelope.id ? state.protectedPost.result : null,
       },
       detailHandlersFor(envelope),
     ),
@@ -1028,6 +1062,8 @@ function renderOutbox(): void {
 }
 
 function render(): void {
+  if (state.protectedPost && (state.view !== 'inbox' || state.selectedId !== state.protectedPost.eventId
+    || state.connection !== 'online')) discardProtectedPost();
   const focusId = captureFocus();
   const now = Date.now();
   applyTheme(state.theme);
@@ -1152,6 +1188,10 @@ document.addEventListener('visibilitychange', () => {
 
 window.addEventListener('pagehide', () => {
   pageActive = false;
+  if (state.protectedPost) {
+    discardProtectedPost();
+    render();
+  }
   beginRecovery();
   live.pause();
   syncQueue.pause();

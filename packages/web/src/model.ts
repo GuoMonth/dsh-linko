@@ -144,6 +144,7 @@ export interface Envelope {
   readonly actor: Actor;
   readonly semantic: Semantic;
   readonly policy: Policy;
+  readonly protection: 'mls' | null;
   readonly inlineBody: string | null;
   /** Causal references. A reply names its parent here. */
   readonly parents: readonly string[];
@@ -331,6 +332,7 @@ export function parseEnvelope(value: unknown): Envelope | null {
     : exactIdentifier(factsRecord['decisionActionId']);
   const bodyRef = asRecord(record['bodyRef']);
   const surfaceRecord = asRecord(record['surfaceRef']);
+  const protection = asRecord(record['body'])?.['format'] === 'mls-experiment-v1' ? 'mls' : null;
 
   return {
     id,
@@ -364,12 +366,13 @@ export function parseEnvelope(value: unknown): Envelope | null {
       authority: declaredIdentity(record['authority'] ?? policyRecord['authority'] ?? sealRecord?.['authority']) ?? actorId,
       version: declaredIdentity(record['policyVersion'] ?? policyRecord['policyVersion'] ?? policyRecord['version']),
     },
-    inlineBody: asLongText(record['inlineBody'], MAX.body) ?? asLongText(record['body'], MAX.body),
+    protection,
+    inlineBody: protection === null ? asLongText(record['inlineBody'], MAX.body) ?? asLongText(record['body'], MAX.body) : null,
     parents: asRefs(record['parents'], 8),
-    bodyObjectId: asText(bodyRef?.['objectId'], MAX.ref),
+    bodyObjectId: protection === null ? asText(bodyRef?.['objectId'], MAX.ref) : null,
     surfaceRef: (() => {
       const surfaceId = asText(surfaceRecord?.['surfaceId'], MAX.ref);
-      if (surfaceId === null) return null;
+      if (protection !== null || surfaceId === null) return null;
       return { surfaceId, version: asBoundedInt(surfaceRecord?.['version']) ?? 0 };
     })(),
     facts: {
