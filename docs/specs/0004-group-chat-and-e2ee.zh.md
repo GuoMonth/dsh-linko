@@ -84,6 +84,12 @@
 
 新增设备用 `key_package` 生成 KeyPackage。协调者在当前签名版本上调用 `add` 并提供该 `keyPackage`。辅助进程按新设备校验包，返回持久化的 `commit` 与 `welcome`。这些消息通过回环流程传递。存续设备调用 `apply`，新设备调用 `join`。发送方的 MLS 状态匹配签名加入后可继续加密。新设备只能解密加入后的内容，旧设备仍无权访问。 [重入决策](../decisions/0021-mls-fresh-device-rejoin.zh.md)
 
+## 加密的 MLS 状态
+
+将 `LINKO_MLS_STATE_KEY_FILE` 设为单独生成且仅所有者可访问的 32 字节文件，用 SQLCipher 打开新的 `mls.sqlite`。该密钥须与读取结果密钥不同。辅助进程在访问 OpenMLS 存储前核验数据库密钥。已配置文件不可用时，本地操作报告 `MLS_STATE_KEY_UNAVAILABLE`。加密数据库缺少密钥时报告 `state_key_required`。密钥错误时报告 `state_unlock_failed`。
+
+在已有明文文件上配置密钥会报告 `state_migration_required`。在可显式加密导出和恢复之前，保留原文件和原配置。此配置覆盖原生 MLS 状态库。节点事件日志继续保存既有的签名密文封包。 [存储决策](../decisions/0022-sqlcipher-mls-state.zh.md)
+
 ## 发布前证据
 
 投递里程碑与 E2EE 里程碑分开。500 人配置档需要按实际支持设备数执行 2/50/200/500 主体测试。记录 p95 延迟、收发字节、队列深度、连接数、回执放大和恢复时间。

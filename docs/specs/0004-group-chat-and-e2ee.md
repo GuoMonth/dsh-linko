@@ -84,6 +84,12 @@ The experiment supports signed bootstrap, one removal, and a signed addition of 
 
 The admitted device generates a KeyPackage using `key_package`. The coordinator calls `add` with that `keyPackage` and the current signed head. The helper checks the package for the admitted device and returns the persisted `commit` and `welcome`. Transfer them through the loopback workflow. Retained devices call `apply`, and the admitted device calls `join`. The sender can encrypt again once its MLS state matches the signed addition. The new device decrypts only post-join content. The removed device remains unauthorized. [Rejoin decision](../decisions/0021-mls-fresh-device-rejoin.md)
 
+## Encrypted MLS state
+
+Set `LINKO_MLS_STATE_KEY_FILE` to an owner-only, separately generated 32-byte file to open a new `mls.sqlite` with SQLCipher. The key must differ from the read-result key. The helper verifies the database key before accessing the OpenMLS provider. With a configured but unavailable file the local operation reports `MLS_STATE_KEY_UNAVAILABLE`. Without a key for an encrypted database it reports `state_key_required`. With an incorrect key it reports `state_unlock_failed`.
+
+When key configuration meets an existing plaintext file, the helper reports `state_migration_required`. Keep the original file and its normal configuration until an explicit encrypted export and recovery plan is available. The option covers the native MLS state database. The node event log continues to hold the existing signed ciphertext envelope. [Storage decision](../decisions/0022-sqlcipher-mls-state.md)
+
 ## Evidence before release
 
 Separate the delivery milestone from the E2EE milestone. The 500 profile needs 2/50/200/500-principal tests at the actual supported device count. Record p95 latency, sender/receiver bytes, queue depth, connection count, receipt amplification, and recovery time.

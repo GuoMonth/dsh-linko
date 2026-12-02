@@ -40,6 +40,10 @@ function prepare(device) {
   device.db = join(device.directory, "node.sqlite");
   device.readKeyPath = join(device.directory, "read.key");
   ownFile(device.readKeyPath, randomBytes(32));
+  if (device === fresh) {
+    device.stateKeyPath = join(device.directory, "state.key");
+    ownFile(device.stateKeyPath, randomBytes(32));
+  }
   execFileSync("openssl", [
     "req", "-x509", "-newkey", "ed25519", "-nodes", "-days", "1", "-subj", "/CN=" + device.id,
     "-keyout", join(device.directory, "tls.key"), "-out", join(device.directory, "tls.crt"),
@@ -74,6 +78,7 @@ async function start(device) {
       LINKO_PEERS_FILE: file("peers.json"), LINKO_GROUPS_FILE: file("groups.json"),
       LINKO_GROUP_SIGNING_KEY: file("group.key"), LINKO_MLS_HELPER: helper, LINKO_MLS_STATE_DIR: device.state,
       LINKO_MLS_READ_KEY_FILE: device.readKeyPath,
+      ...(device.stateKeyPath ? { LINKO_MLS_STATE_KEY_FILE: device.stateKeyPath } : {}),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -177,6 +182,7 @@ function native(device, head, roster, command, path = join(device.state, "mls.sq
   const request = {
     groupId, sequence: head.sequence, headHash: head.commitHash, parentHash: head.parentHash, coordinator: a.id, deviceId: device.id,
     signingSeed: device.keys.privateKey.export({ format: "jwk" }).d,
+    stateKey: device.stateKeyPath ? readFileSync(device.stateKeyPath).toString("base64url") : undefined,
     members: roster.map((member) => ({ deviceId: member.id, publicKey: member.keys.publicKey.export({ format: "jwk" }).x })),
     ...command,
   };
@@ -264,6 +270,32 @@ async function verifyRetryableOpen(device, head, eventId, content) {
   assert.deepEqual(await control(device, "open", head, { eventId }), { content });
 }
 
+async function verifyEncryptedState(head) {
+  const path = join(fresh.state, "mls.sqlite");
+  const sealed = readFileSync(path);
+  assert.notEqual(sealed.subarray(0, 16).toString("ascii"), "SQLite format 3\0");
+  assert.throws(() => {
+    const ordinary = new DatabaseSync(path, { readOnly: true });
+    try { ordinary.prepare("SELECT name FROM sqlite_schema").all(); }
+    finally { ordinary.close(); }
+  });
+
+  const hidden = fresh.stateKeyPath + ".hidden";
+  renameSync(fresh.stateKeyPath, hidden);
+  try {
+    const missing = await request(fresh, "/v1/groups/mls?groupId=" + encodeURIComponent(groupId), undefined, 409);
+    assert.equal(missing.error.code, "MLS_STATE_KEY_UNAVAILABLE");
+  } finally { renameSync(hidden, fresh.stateKeyPath); }
+  const key = readFileSync(fresh.stateKeyPath);
+  try {
+    ownFile(fresh.stateKeyPath, randomBytes(32));
+    const mismatched = await request(fresh, "/v1/groups/mls?groupId=" + encodeURIComponent(groupId), undefined, 409);
+    assert.equal(mismatched.error.reason, "state_unlock_failed");
+  } finally { ownFile(fresh.stateKeyPath, key); }
+  assert.deepEqual(native(fresh, head, [a, b, fresh], { operation: "status", stateKey: undefined }), { error: "state_key_required" });
+  assert.deepEqual(readFileSync(path), sealed);
+}
+
 async function verifyRejoin({ removal, bootstrap, oldPackage, oldWelcome, beforeRejoin, beforeEventId }) {
   const rejoin = membership(3, removal.commitHash, [{ kind: "add", principalId: fresh.principal, deviceId: fresh.id }]);
   await request(a, "/v1/groups/membership", rejoin);
@@ -287,6 +319,7 @@ async function verifyRejoin({ removal, bootstrap, oldPackage, oldWelcome, before
   await stop(fresh, "SIGKILL");
   await start(fresh);
   await observeReady(fresh, rejoin);
+  await verifyEncryptedState(rejoin);
   assert.deepEqual(nativeOpen(fresh, rejoin, [a, b, fresh], beforeRejoin, beforeEventId), { error: "message_rejected" });
   assert.deepEqual((await request(fresh, "/v1/inbox")).events, []);
 
@@ -297,8 +330,21 @@ async function verifyRejoin({ removal, bootstrap, oldPackage, oldWelcome, before
   for (const device of [b, fresh]) {
     assert.deepEqual(await control(device, "open", rejoin, { eventId: result.eventId }), { content });
   }
+  const readKey = readFileSync(fresh.readKeyPath);
+  try {
+    ownFile(fresh.readKeyPath, readFileSync(fresh.stateKeyPath));
+    assert.equal((await control(fresh, "open", rejoin, { eventId: result.eventId }, 409)).error.code, "MLS_KEY_REUSE");
+  } finally { ownFile(fresh.readKeyPath, readKey); }
+  const legacyState = join(a.state, "mls.sqlite");
+  const legacyBytes = readFileSync(legacyState);
+  assert.deepEqual(native(a, rejoin, [a, b, fresh], {
+    operation: "status", stateKey: readFileSync(fresh.stateKeyPath).toString("base64url"),
+  }), { error: "state_migration_required" });
+  assert.deepEqual(readFileSync(legacyState), legacyBytes);
+  assert.deepEqual(await control(fresh, "open", rejoin, { eventId: result.eventId }), { content });
   assert.deepEqual(nativeOpen(c, bootstrap, initialDevices, envelope, result.eventId), { error: "message_rejected" });
   console.log("A fresh device rejoined the same principal, survived restart, and decrypted only post-join content");
+  console.log("SQLCipher protected the fresh device's MLS state and refused missing and wrong keys without modifying either database");
 }
 
 try {

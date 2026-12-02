@@ -127,6 +127,8 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 
 打开已收群帖时，将 `LINKO_MLS_READ_KEY_FILE` 指向与 `mls.sqlite` 分开保存的私有 32 字节密钥文件。新安装时可在仅所有者可访问的目录中用 `(umask 077; openssl rand -out /path/to/read.key 32)` 生成一次。保留原文件用于重启后的读取。文件缺失时节点仍可运行，读取会返回密钥不可用。 [读取重试协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#可重试-mls-读取)
 
+保护新的原生状态库时，使用 `(umask 077; openssl rand -out /path/to/state.key 32)` 生成另一把密钥，并在首次 MLS 操作前设置 `LINKO_MLS_STATE_KEY_FILE`。重启沿用同一密钥。若配置变更试图以加密模式打开现有明文文件，辅助进程会返回需要迁移。 [加密状态协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#加密的-mls-状态)
+
 协调者和收件节点重启后可原样重试最近一条控制命令。迟上线的收件节点先接受当前签名名单，再应用对应的 MLS 提交，然后打开新纪元消息。实验保留零个历史应用纪元。用 `error.reason` 区分缺少状态、纪元不匹配或 MLS 消息被拒。 [决策](../../docs/decisions/0017-restartable-mls-experiment.zh.md)
 
 启用自动移除补取时，在协调者和收件设备的群配置中设置 `mlsRemovalCatchup: true`。各收件设备与协调者显式配对，并保留原签名名单来源或本地导入名单。完成初始化后，使用签名名单 API 提交实验支持的一次移除。协调者生成提交，存续设备向协调者补取。通过 `GET /v1/groups/mls?groupId=…` 或 `GET /v1/groups/mls?eventId=…` 查询状态。测试命令同时验证自动补取和手动导入。 [补取协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#自动补取-mls-移除提交)
