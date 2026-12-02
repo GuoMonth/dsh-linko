@@ -89,6 +89,26 @@ Set `LINKO_DISCOVERY_INTERFACE` to a local non-loopback IPv4 address or the name
 
 `pnpm node:discovery-smoke` checks multicast hints on the selected interface of a dual-interface node, an empty peer directory, and graceful service withdrawal. The test uses three containers on two isolated Docker bridges. Install the matching Linux musl Rust target before running it. [Rust setup](../../CONTRIBUTING.md#rust-toolchain)
 
+## Restartable MLS experiment
+
+Run `pnpm node:mls-smoke` on Linux or macOS with Rust, a C compiler for bundled SQLite, and OpenSSL for test certificates. It launches three paired nodes on loopback with separate temporary databases and exercises bootstrap and a signed removal. Use `pnpm node:mls:build` to build the helper independently.
+
+Configure a new group with `mlsCoordinatorDeviceId` in all profiles. Set `LINKO_MLS_HELPER` to the built `native/mls/target/debug/linko-mls` and `LINKO_MLS_STATE_DIR` to an existing owner-only directory. Use a separate directory per device. The node uses the configured group signing key and the helper stores state in `mls.sqlite` in that directory.
+
+Send JSON to loopback `POST /v1/groups/mls`. Include `groupId`, the current signed `headHash`, and `operation` for each command except `open`.
+
+| Operation | Input and result |
+| --- | --- |
+| `key_package` | Each invitee returns a bootstrap `keyPackage`. |
+| `create` | The coordinator supplies the invitees' `packages` and returns `welcome`. |
+| `join` | Each invitee supplies that `welcome` and receives its `epoch`. |
+| `remove` | The coordinator applies a newly accepted signed removal and returns `commit`. |
+| `apply` | Retained devices apply that `commit` after accepting the new roster and receive their `epoch`. |
+| `encrypt` | Supply JSON `content` of up to 64 KiB. Submit the returned `envelope` unchanged through `POST /v1/groups/send`. Reuse that envelope and command ID for a delivery retry. |
+| `open` | Supply `operation` and the received `eventId`. The current epoch opens the event once and returns `content`. |
+
+The coordinator and recipients can repeat their latest exact control command after restart. A delayed recipient accepts the current signed roster, then applies the matching MLS commit before opening the new epoch. The experiment retains zero past application epochs. Inspect `error.reason` to distinguish missing state, an epoch mismatch, and a rejected MLS message. [Decision](../../docs/decisions/0017-restartable-mls-experiment.md)
+
 ## Local capability grants
 
 Inspect the exact request in the inbox, including its event ID, action ID, capability, peer scope, and byte count. To allow approval, put a grant in an owner-readable JSON file such as `.linko/action-policy.json`. Replace the example event ID, peer, and expiry with those for the request.

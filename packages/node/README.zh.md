@@ -89,6 +89,26 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 
 `pnpm node:discovery-smoke` 使用两个隔离 Docker 网桥上的三个容器，验证双网卡节点在指定接口上的组播提示、空 Peer 目录和正常停机时的服务撤回。运行前安装对应的 Linux musl Rust 目标。 [Rust 配置](../../CONTRIBUTING.zh.md#rust-工具链)
 
+## 可重启 MLS 实验
+
+在 Linux 或 macOS 上运行 `pnpm node:mls-smoke`。构建需要 Rust 和用于内置 SQLite 的 C 编译器，测试用 OpenSSL 生成证书。用例在回环启动三个配对节点，分别使用临时数据库，验证初始化和签名移除。用 `pnpm node:mls:build` 单独构建辅助进程。
+
+在新群的全部配置中设置 `mlsCoordinatorDeviceId`。令 `LINKO_MLS_HELPER` 指向已构建的 `native/mls/target/debug/linko-mls`，并将 `LINKO_MLS_STATE_DIR` 指向已有且仅所有者可访问的目录。每台设备使用独立目录。节点使用已配置的群签名密钥，辅助进程将状态保存在该目录的 `mls.sqlite` 中。
+
+向回环入口 `POST /v1/groups/mls` 发送 JSON。除 `open` 外，每条命令均提供 `groupId`、当前签名 `headHash` 和 `operation`。
+
+| 操作 | 输入及结果 |
+| --- | --- |
+| `key_package` | 各受邀设备返回初始化用的 `keyPackage`。 |
+| `create` | 协调者传入受邀设备的 `packages` 并获得 `welcome`。 |
+| `join` | 各受邀设备传入 `welcome` 并获得 `epoch`。 |
+| `remove` | 协调者应用新接受的签名移除并获得 `commit`。 |
+| `apply` | 存续设备接受新名单后应用 `commit` 并获得 `epoch`。 |
+| `encrypt` | 提供至多 64 KiB 的 JSON `content`，原样将返回的 `envelope` 提交到 `POST /v1/groups/send`。投递重试时复用封包和命令 ID。 |
+| `open` | 提供 `operation` 和收件 `eventId`。在当前纪元打开一次，返回 `content`。 |
+
+协调者和收件节点重启后可原样重试最近一条控制命令。迟上线的收件节点先接受当前签名名单，再应用对应的 MLS 提交，然后打开新纪元消息。实验保留零个历史应用纪元。用 `error.reason` 区分缺少状态、纪元不匹配或 MLS 消息被拒。 [决策](../../docs/decisions/0017-restartable-mls-experiment.zh.md)
+
 ## 本地能力授权
 
 在收件箱中核对确切请求，包括事件 ID、动作 ID、能力、Peer 范围和字节数。允许批准时，在仅所有者可读的 JSON 文件中添加授权，例如 `.linko/action-policy.json`。将示例中的事件 ID、Peer 和过期时间换成该请求对应的值。

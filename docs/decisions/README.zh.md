@@ -20,3 +20,4 @@
 - [0014 按收件方记录群聊投递](0014-per-recipient-outbox.zh.md)
 - [0015 签名成员提交补取](0015-signed-membership-catchup.zh.md)
 - [0016 局域网发现提示](0016-lan-discovery-hints.zh.md)
+- [0017 可重启 MLS 实验](0017-restartable-mls-experiment.zh.md)

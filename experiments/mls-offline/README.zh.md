@@ -12,4 +12,4 @@
 
 ## 集成边界
 
-OpenMLS 仍是候选。选择运行时实现前，需确定签名成员版本如何授权 MLS 提交，以及节点如何在重启后恢复受保护的纪元状态。恢复测试还需覆盖缺失的 KeyPackage 与提交、旧纪元发送者策略、备份与存储，以及 outbox 或 relay 中的密文。原型在内存中操作测试负载。 [群聊规格](../../docs/specs/0004-group-chat-and-e2ee.zh.md#加密决策闸门)
+离线测试与可重启节点辅助进程共享 Rust crate，并继续在内存中测试重新加入。用 `pnpm node:mls-smoke` 验证签名名单绑定、持久化状态及节点 outbox 中的密文。 [群聊规格](../../docs/specs/0004-group-chat-and-e2ee.zh.md#可重启-mls-实验)

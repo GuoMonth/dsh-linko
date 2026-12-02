@@ -42,6 +42,7 @@
 
 - `pnpm test` 运行配对 TLS 用例，覆盖双向实时投递、拒绝错误证书和 Bearer、在途上限、超大消息、心跳丢失、连接退避、仅支持 HTTPS 的对端、TLS 卡住，以及回执丢失后恢复且不重复入箱或重复记录动作决策。
 - `pnpm node:recovery-smoke` 验证 HTTPS 强制重启。`pnpm node:peer-recovery-smoke` 用两个真实进程运行 WSS 配置档，覆盖接收前和持久提交后崩溃、游标追赶，以及无发现服务时更换配置端点。
+- WSS 用例也在收件节点持续运行时切断并恢复 Peer TCP 路径，检查重试状态、投递确认和从保存游标补取一条事件。 [配对传输验收](docs/specs/0003-lan-sync-and-transport.zh.md#配对传输验收)
 
 ### 待实地验收
 
@@ -60,7 +61,7 @@
 
 ## 阶段 4a——基于事件日志的群聊
 
-双设备原型和三节点逐收件方投递已合并到主分支。阶段 4a 正在推进。 [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [PR #6](https://github.com/GuoMonth/dsh-linko/pull/6) · [主分支 CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46607481387)
+双设备原型、三节点逐收件方投递和签名成员补取已合并到主分支。阶段 4a 正在推进。 [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [PR #6](https://github.com/GuoMonth/dsh-linko/pull/6) · [PR #7](https://github.com/GuoMonth/dsh-linko/pull/7)
 
 ### 已实现与验证
 
@@ -83,11 +84,11 @@
 
 离线实验用 OpenMLS 0.9.2 验证了序列化 Welcome、补齐缺失纪元提交、成员移除、拒绝旧纪元消息，以及用新密钥重新加入。 [离线实验](experiments/mls-offline/README.zh.md)
 
-- 评估成熟的异步群协议，MLS 是候选。
-- 集成前定义密钥纪元提交、离线追赶、旧发送者、移除、重新加入、备份和用户可见的密钥恢复。
-- 分开传输加密和消息层 E2EE 的产品措辞。
+- 可选节点实验复用相同的 OpenMLS 版本和 SQLite 存储。`pnpm node:mls-smoke` 验证三个真实配对节点、强制重启、签名移除、迟到纪元补取，以及事件库和 outbox 中的密文。 [ADR 0017](docs/decisions/0017-restartable-mls-experiment.zh.md)
+- 发布前定义控制提交自动投递、历史保留与恢复、节点内重新加入、受保护的密钥存储与备份，以及用户可见的恢复流程。
+- 验证 relay 只存储密文，客户端能显示恢复或不可用状态。
 
-退出证据：密钥生命周期、移除、离线恢复和 relay 密文测试通过前，不宣称群内容 E2EE。
+发布需要通过密钥生命周期、移除、离线恢复和 relay 密文测试。
 
 ## 阶段 5——发现与有界交换
 

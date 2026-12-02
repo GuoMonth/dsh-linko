@@ -12,4 +12,4 @@ Run `pnpm group:mls-prototype` with Rust 1.91 or later. This test uses a locked 
 
 ## Integration boundary
 
-OpenMLS is a candidate. Selecting the runtime implementation still requires deciding how a signed Linko roster version authorizes an MLS commit and how nodes persist protected epoch state across restart. Recovery must cover missing key packages and commits, the selected stale-sender policy, backup and storage, and ciphertext through outbox or relay paths. The prototype operates on synthetic payloads in memory. [Group specification](../../docs/specs/0004-group-chat-and-e2ee.md#encryption-decision-gate)
+The offline test lives in the same Rust crate as the restartable node helper and continues to exercise rejoin in memory. Run `pnpm node:mls-smoke` for signed roster binding, durable state, and ciphertext through the node outbox. [Group specification](../../docs/specs/0004-group-chat-and-e2ee.md#restartable-mls-experiment)
