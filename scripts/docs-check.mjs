@@ -43,6 +43,7 @@ const paired = [
   'docs/decisions/0018-automatic-mls-removal-catchup.md',
   'docs/decisions/0019-retryable-mls-reads.md',
   'docs/decisions/0020-bounded-group-outbox-admission.md',
+  'docs/decisions/0021-mls-fresh-device-rejoin.md',
   'experiments/mls-offline/README.md'
 ];
 

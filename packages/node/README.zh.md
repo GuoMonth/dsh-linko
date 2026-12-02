@@ -120,6 +120,7 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 | `create` | 协调者传入受邀设备的 `packages` 并获得 `welcome`。 |
 | `join` | 各受邀设备传入 `welcome` 并获得 `epoch`。 |
 | `remove` | 协调者应用新接受的签名移除并获得 `commit`。 |
+| `add` | 协调者在签名重入版本提供新设备的 `keyPackage`，获得 `commit` 和 `welcome`。 |
 | `apply` | 存续设备接受新名单后应用 `commit` 并获得 `epoch`。 |
 | `encrypt` | 提供至多 64 KiB 的 JSON `content`，原样将返回的 `envelope` 提交到 `POST /v1/groups/send`。投递重试时复用封包和命令 ID。 |
 | `open` | 提供 `operation` 和收件 `eventId`。当前纪元返回 `content`。15 分钟内可用同一 ID 重试。 |
@@ -129,6 +130,8 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 协调者和收件节点重启后可原样重试最近一条控制命令。迟上线的收件节点先接受当前签名名单，再应用对应的 MLS 提交，然后打开新纪元消息。实验保留零个历史应用纪元。用 `error.reason` 区分缺少状态、纪元不匹配或 MLS 消息被拒。 [决策](../../docs/decisions/0017-restartable-mls-experiment.zh.md)
 
 启用自动移除补取时，在协调者和收件设备的群配置中设置 `mlsRemovalCatchup: true`。各收件设备与协调者显式配对，并保留原签名名单来源或本地导入名单。完成初始化后，使用签名名单 API 提交实验支持的一次移除。协调者生成提交，存续设备向协调者补取。通过 `GET /v1/groups/mls?groupId=…` 或 `GET /v1/groups/mls?eventId=…` 查询状态。测试命令同时验证自动补取和手动导入。 [补取协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#自动补取-mls-移除提交)
+
+此前被移除的主体可使用全新设备 ID、签名密钥和配对重入。群配置保留旧设备公钥。存续设备应用移除提交后，导入序号 3 的签名加入。生成新设备的 KeyPackage，再通过本地管理 API 传递协调者的加入提交和 Welcome。`pnpm node:mls-smoke` 验证新设备和协调者的重启恢复。 [重入协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#使用新设备重入-mls-群)
 
 ## 本地能力授权
 

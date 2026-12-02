@@ -67,6 +67,7 @@ struct Request {
     sequence: u64,
     head_hash: String,
     parent_hash: Option<String>,
+    rejoin_device_id: Option<String>,
     coordinator: String,
     device_id: String,
     signing_seed: String,
@@ -93,6 +94,10 @@ enum Command {
         welcome: String,
     },
     Remove,
+    Add {
+        #[serde(rename = "keyPackage")]
+        key_package: String,
+    },
     Apply {
         commit: String,
     },
@@ -125,6 +130,15 @@ fn wire(value: &str) -> Result<MlsMessageIn> {
     MlsMessageIn::tls_deserialize_exact(bytes).map_err(|_| "invalid_mls_message")
 }
 
+fn verified_package(provider: &Provider, value: &str) -> Result<KeyPackage> {
+    let MlsMessageBodyIn::KeyPackage(package) = wire(value)?.extract() else {
+        return Err("invalid_mls_message");
+    };
+    package
+        .validate(provider.crypto(), ProtocolVersion::Mls10)
+        .map_err(|_| "invalid_key_package")
+}
+
 fn encode(message: MlsMessageOut) -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(message.to_bytes().map_err(|_| "serialization_failed")?))
 }
@@ -140,6 +154,13 @@ fn config() -> MlsGroupCreateConfig {
 impl Request {
     fn group(&self) -> GroupId {
         GroupId::from_slice(self.group_id.as_bytes())
+    }
+
+    fn joining_device(&self) -> bool {
+        self.device_id != self.coordinator
+            && (self.sequence == 1
+                || (self.sequence == 3
+                    && self.rejoin_device_id.as_deref() == Some(&self.device_id)))
     }
 
     fn matches_key(&self, id: &[u8], key: &[u8]) -> bool {
@@ -182,7 +203,7 @@ impl Request {
         credential: CredentialWithKey,
     ) -> Result<Value> {
         let db = provider.db;
-        if self.sequence != 1 || self.device_id == self.coordinator || self.epoch(db)?.is_some() {
+        if !self.joining_device() || self.epoch(db)?.is_some() {
             return Err("bootstrap_required");
         }
         if let Some(package) = db
@@ -255,14 +276,7 @@ impl Request {
         }
         let mut verified = Vec::with_capacity(packages.len());
         for package in packages {
-            let MlsMessageBodyIn::KeyPackage(package) = wire(package)?.extract() else {
-                return Err("invalid_mls_message");
-            };
-            verified.push(
-                package
-                    .validate(provider.crypto(), ProtocolVersion::Mls10)
-                    .map_err(|_| "invalid_key_package")?,
-            );
+            verified.push(verified_package(provider, package)?);
         }
         let mut group =
             MlsGroup::new_with_group_id(provider, signer, &config(), self.group(), credential)
@@ -279,6 +293,9 @@ impl Request {
 
     fn join(&self, provider: &Provider, welcome: &str) -> Result<Value> {
         let db = provider.db;
+        if !self.joining_device() {
+            return Err("bootstrap_required");
+        }
         if let Some(epoch) = self.epoch(db)? {
             return self.repeat_epoch(&epoch);
         }
@@ -328,15 +345,10 @@ impl Request {
         serde_json::from_str(&epoch.output).map_err(|_| "storage_failed")
     }
 
-    fn advance(
-        &self,
-        provider: &Provider,
-        signer: &SignatureKeyPair,
-        incoming: Option<&str>,
-    ) -> Result<Value> {
+    fn advance(&self, provider: &Provider, signer: &SignatureKeyPair) -> Result<Value> {
         let db = provider.db;
         let epoch = self.epoch(db)?.ok_or("state_required")?;
-        if incoming.is_none() && self.device_id != self.coordinator {
+        if !matches!(self.command, Command::Apply { .. }) && self.device_id != self.coordinator {
             return Err("coordinator_required");
         }
         if epoch.sequence == self.sequence {
@@ -351,51 +363,77 @@ impl Request {
         if group.epoch().as_u64() != epoch.sequence {
             return Err("epoch_mismatch");
         }
-        let response = if let Some(commit) = incoming {
-            let protocol = wire(commit)?
-                .try_into_protocol_message()
-                .map_err(|_| "invalid_mls_message")?;
-            let processed = group
-                .process_message(provider, protocol)
-                .map_err(|_| "commit_rejected")?;
-            if processed.credential().serialized_content() != self.coordinator.as_bytes()
-                || processed.aad() != self.head_hash.as_bytes()
-            {
-                return Err("commit_rejected");
+        if self.members.len() > group.members().count() && self.rejoin_device_id.is_none() {
+            return Err("rejoin_required");
+        }
+        let response = match &self.command {
+            Command::Apply { commit } => {
+                let protocol = wire(commit)?
+                    .try_into_protocol_message()
+                    .map_err(|_| "invalid_mls_message")?;
+                let processed = group
+                    .process_message(provider, protocol)
+                    .map_err(|_| "commit_rejected")?;
+                if processed.credential().serialized_content() != self.coordinator.as_bytes()
+                    || processed.aad() != self.head_hash.as_bytes()
+                {
+                    return Err("commit_rejected");
+                }
+                let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content()
+                else {
+                    return Err("commit_rejected");
+                };
+                group
+                    .merge_staged_commit(provider, *staged)
+                    .map_err(|_| "commit_rejected")?;
+                json!({ "epoch": self.sequence })
             }
-            let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content()
-            else {
-                return Err("commit_rejected");
-            };
-            group
-                .merge_staged_commit(provider, *staged)
-                .map_err(|_| "commit_rejected")?;
-            json!({ "epoch": self.sequence })
-        } else {
-            let removed: Vec<_> = group
-                .members()
-                .filter(|member| {
-                    !self.matches_key(
-                        member.credential.serialized_content(),
-                        &member.signature_key,
-                    )
-                })
-                .map(|member| member.index)
-                .collect();
-            if removed.is_empty() {
-                return Err("removal_required");
+            Command::Remove => {
+                let removed: Vec<_> = group
+                    .members()
+                    .filter(|member| {
+                        !self.matches_key(
+                            member.credential.serialized_content(),
+                            &member.signature_key,
+                        )
+                    })
+                    .map(|member| member.index)
+                    .collect();
+                if removed.is_empty() {
+                    return Err("removal_required");
+                }
+                group.set_aad(self.head_hash.as_bytes().to_vec());
+                let (commit, welcome, _) = group
+                    .remove_members(provider, signer, &removed)
+                    .map_err(|_| "commit_failed")?;
+                if welcome.is_some() {
+                    return Err("unexpected_welcome");
+                }
+                group
+                    .merge_pending_commit(provider)
+                    .map_err(|_| "commit_failed")?;
+                json!({ "commit": encode(commit)? })
             }
-            group.set_aad(self.head_hash.as_bytes().to_vec());
-            let (commit, welcome, _) = group
-                .remove_members(provider, signer, &removed)
-                .map_err(|_| "commit_failed")?;
-            if welcome.is_some() {
-                return Err("unexpected_welcome");
+            Command::Add { key_package } => {
+                let device = self.rejoin_device_id.as_deref().ok_or("rejoin_required")?;
+                let package = verified_package(provider, key_package)?;
+                let leaf = package.leaf_node();
+                if leaf.credential().credential_type() != CredentialType::Basic
+                    || leaf.credential().serialized_content() != device.as_bytes()
+                    || !self.matches_key(device.as_bytes(), leaf.signature_key().as_slice())
+                {
+                    return Err("rejoin_key_mismatch");
+                }
+                group.set_aad(self.head_hash.as_bytes().to_vec());
+                let (commit, welcome, _) = group
+                    .add_members(provider, signer, &[package])
+                    .map_err(|_| "add_failed")?;
+                group
+                    .merge_pending_commit(provider)
+                    .map_err(|_| "commit_failed")?;
+                json!({ "commit": encode(commit)?, "welcome": encode(welcome)? })
             }
-            group
-                .merge_pending_commit(provider)
-                .map_err(|_| "commit_failed")?;
-            json!({ "commit": encode(commit)? })
+            _ => return Err("invalid_operation"),
         };
         self.check_roster(group.members())?;
         self.save_epoch(db, response)
@@ -558,8 +596,9 @@ impl Request {
             Command::KeyPackage => self.key_package(provider, &signer, credential),
             Command::Create { packages } => self.create(provider, &signer, credential, packages),
             Command::Join { welcome } => self.join(provider, welcome),
-            Command::Remove => self.advance(provider, &signer, None),
-            Command::Apply { commit } => self.advance(provider, &signer, Some(commit)),
+            Command::Remove | Command::Add { .. } | Command::Apply { .. } => {
+                self.advance(provider, &signer)
+            }
             Command::Status => self.status(provider),
             Command::ExportRemoval => self.export_removal(provider),
             Command::Encrypt { .. } | Command::Open { .. } => self.message(provider, &signer),

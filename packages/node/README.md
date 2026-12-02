@@ -120,6 +120,7 @@ Send JSON to loopback `POST /v1/groups/mls`. Include `groupId`, the current sign
 | `create` | The coordinator supplies the invitees' `packages` and returns `welcome`. |
 | `join` | Each invitee supplies that `welcome` and receives its `epoch`. |
 | `remove` | The coordinator applies a newly accepted signed removal and returns `commit`. |
+| `add` | The coordinator supplies the fresh device's `keyPackage` at the signed rejoin head and receives `commit` and `welcome`. |
 | `apply` | Retained devices apply that `commit` after accepting the new roster and receive their `epoch`. |
 | `encrypt` | Supply JSON `content` of up to 64 KiB. Submit the returned `envelope` unchanged through `POST /v1/groups/send`. Reuse that envelope and command ID for a delivery retry. |
 | `open` | Supply `operation` and the received `eventId`. The current epoch returns `content`. Retry with the same ID within 15 minutes. |
@@ -129,6 +130,8 @@ To enable opening received posts, set `LINKO_MLS_READ_KEY_FILE` to a private 32-
 The coordinator and recipients can repeat their latest exact control command after restart. A delayed recipient accepts the current signed roster, then applies the matching MLS commit before opening the new epoch. The experiment retains zero past application epochs. Inspect `error.reason` to distinguish missing state, an epoch mismatch, and a rejected MLS message. [Decision](../../docs/decisions/0017-restartable-mls-experiment.md)
 
 For automatic removal recovery, set `mlsRemovalCatchup: true` on the coordinator and recipients. Explicitly pair each recipient with the coordinator and keep its usual signed membership source or import the signed roster locally. After bootstrap, use the signed membership API for the one supported removal. The coordinator prepares the commit and retained devices pull it from the coordinator. Use `GET /v1/groups/mls?groupId=…` or `GET /v1/groups/mls?eventId=…` to inspect readiness. The smoke command exercises both automatic recovery and manual import. [Recovery protocol](../../docs/specs/0004-group-chat-and-e2ee.md#automatic-mls-removal-catch-up)
+
+To rejoin the removed principal, provision a distinct device ID, signing key, and pairing. Keep the old public key in group configuration. Once retained devices have applied the removal, import the signed addition at sequence 3. Generate the new device's KeyPackage, then transfer the coordinator's rejoin commit and Welcome through the local admin API. `pnpm node:mls-smoke` verifies the new device and coordinator across restart. [Rejoin protocol](../../docs/specs/0004-group-chat-and-e2ee.md#mls-rejoin-with-a-fresh-device)
 
 ## Local capability grants
 

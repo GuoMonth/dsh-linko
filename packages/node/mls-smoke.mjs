@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
-import { MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
+import { GROUP_COMMITS_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
 
 const working = mkdtempSync(join(tmpdir(), "linko-mls-smoke-"));
 const helper = join(import.meta.dirname, "../../native/mls/target/debug/linko-mls");
@@ -18,11 +18,12 @@ const automatic = !process.argv.includes("--manual");
 const groupId = "group:protected-fixture";
 const signer = { principalId: "person:authority", deviceId: "device-authority" };
 const authority = generateKeyPairSync("ed25519");
-const devices = ["a", "b", "c"].map((label) => ({
-  id: "device-" + label, principal: "person:" + label, directory: join(working, label),
+const devices = ["a", "b", "c", "c-new"].map((label) => ({
+  id: "device-" + label, principal: "person:" + (label === "c-new" ? "c" : label), directory: join(working, label),
   keys: generateKeyPairSync("ed25519"),
 }));
-const [a, b, c] = devices;
+const [a, b, c, fresh] = devices;
+const initialDevices = [a, b, c];
 
 function ownFile(path, value) {
   writeFileSync(path, value, { mode: 0o600 });
@@ -154,9 +155,13 @@ async function observeReady(device, head) {
 }
 
 function pullRemoval(device, coordinator, head) {
+  return pairedJson(device, coordinator, MLS_REMOVAL_PATH, { groupId, headHash: head.commitHash, sequence: head.sequence });
+}
+
+function pairedJson(device, coordinator, path, body) {
   const { peers } = JSON.parse(readFileSync(join(device.directory, "peers.json"), "utf8"));
   const peer = peers.find(({ peerId }) => peerId === coordinator.id);
-  return postPairedJson(peer, MLS_REMOVAL_PATH, { groupId, headHash: head.commitHash, sequence: head.sequence }, AbortSignal.timeout(4000));
+  return postPairedJson(peer, path, body, AbortSignal.timeout(4000));
 }
 
 async function confirmed(eventId, expectedPeers) {
@@ -176,6 +181,13 @@ function native(device, head, roster, command, path = join(device.state, "mls.sq
     ...command,
   };
   return JSON.parse(execFileSync(helper, [path], { input: JSON.stringify(request), encoding: "utf8", timeout: 5000 }));
+}
+
+function nativeOpen(device, head, roster, envelope, eventId) {
+  return native(device, head, roster, {
+    operation: "open", sender: a.id, ciphertext: envelope.body.ciphertext, eventId,
+    readKey: readFileSync(device.readKeyPath).toString("base64url"),
+  });
 }
 
 function assertCiphertext(device, eventId, ciphertext, content, outbox = false) {
@@ -252,6 +264,43 @@ async function verifyRetryableOpen(device, head, eventId, content) {
   assert.deepEqual(await control(device, "open", head, { eventId }), { content });
 }
 
+async function verifyRejoin({ removal, bootstrap, oldPackage, oldWelcome, beforeRejoin, beforeEventId }) {
+  const rejoin = membership(3, removal.commitHash, [{ kind: "add", principalId: fresh.principal, deviceId: fresh.id }]);
+  await request(a, "/v1/groups/membership", rejoin);
+  await start(fresh);
+  await Promise.all([b, fresh].map((device) => observeHead(device, rejoin)));
+  assert.equal((await mlsStatus(fresh)).state, "waiting_mls");
+  assert.equal((await control(b, "key_package", rejoin, {}, 409)).error.reason, "bootstrap_required");
+  await assert.rejects(pairedJson(c, a, GROUP_COMMITS_PATH, { groupId, sequence: 1, headHash: bootstrap.commitHash }),
+    { message: "peer returned 404" });
+
+  const { keyPackage } = await control(fresh, "key_package", rejoin);
+  assert.equal((await control(a, "add", rejoin, { keyPackage: oldPackage }, 409)).error.reason, "rejoin_key_mismatch");
+  assert.equal((await mlsStatus(a)).state, "waiting_mls");
+  const added = await control(a, "add", rejoin, { keyPackage });
+  await stop(a, "SIGKILL");
+  await start(a);
+  assert.deepEqual(await control(a, "add", rejoin, { keyPackage }), added);
+  assert.equal((await control(fresh, "join", rejoin, { welcome: oldWelcome }, 409)).error.reason, "welcome_rejected");
+  assert.equal((await control(fresh, "join", rejoin, { welcome: added.welcome })).epoch, 3);
+  assert.equal((await control(b, "apply", rejoin, { commit: added.commit })).epoch, 3);
+  await stop(fresh, "SIGKILL");
+  await start(fresh);
+  await observeReady(fresh, rejoin);
+  assert.deepEqual(nativeOpen(fresh, rejoin, [a, b, fresh], beforeRejoin, beforeEventId), { error: "message_rejected" });
+  assert.deepEqual((await request(fresh, "/v1/inbox")).events, []);
+
+  const content = { title: "fresh device confidential cover", text: "post after rejoin" };
+  const { envelope } = await control(a, "encrypt", rejoin, { content });
+  const result = await deliver(a, envelope, "after-rejoin");
+  await confirmed(result.eventId, [b.id, fresh.id]);
+  for (const device of [b, fresh]) {
+    assert.deepEqual(await control(device, "open", rejoin, { eventId: result.eventId }), { content });
+  }
+  assert.deepEqual(nativeOpen(c, bootstrap, initialDevices, envelope, result.eventId), { error: "message_rejected" });
+  console.log("A fresh device rejoined the same principal, survived restart, and decrypted only post-join content");
+}
+
 try {
   for (const device of devices) prepare(device);
   const ports = await reservedPorts();
@@ -266,10 +315,10 @@ try {
     });
     ownFile(join(device.directory, "peers.json"), JSON.stringify({ peers }));
   }
-  await Promise.all(devices.map(start));
+  await Promise.all(initialDevices.map(start));
   assert.equal((await mlsStatus(b)).state, "waiting_roster");
 
-  const bootstrap = membership(1, null, devices.map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id })));
+  const bootstrap = membership(1, null, initialDevices.map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id })));
   await request(a, "/v1/groups/membership", bootstrap);
   await Promise.all([b, c].map((device) => observeHead(device, bootstrap)));
   assert.equal((await mlsStatus(b)).state, "waiting_mls");
@@ -380,11 +429,10 @@ try {
   assert.equal((await mlsStatus(b, sent.eventId)).state, "ready");
   assert.equal(cacheRow(b, first.eventId), undefined);
   assert.deepEqual((await control(b, "open", removal, { eventId: sent.eventId })).content, latest);
-  assert.deepEqual(native(c, bootstrap, devices, {
-    operation: "open", sender: a.id, ciphertext: next.body.ciphertext, eventId: sent.eventId,
-    readKey: readFileSync(c.readKeyPath).toString("base64url"),
-  }),
-    { error: "message_rejected" });
+  assert.deepEqual(nativeOpen(c, bootstrap, initialDevices, next, sent.eventId), { error: "message_rejected" });
+  if (automatic) {
+    await verifyRejoin({ removal, bootstrap, oldPackage: cPackage, oldWelcome: welcome, beforeRejoin: next, beforeEventId: sent.eventId });
+  }
   const { events } = await request(c, "/v1/inbox");
   assert.deepEqual(events.map((event) => event.eventId).sort(), [first.eventId, replay.eventId, unread.eventId].sort());
   console.log("Opening recovered after a lost reply and restart, and a failed cache write rolled back the MLS read");

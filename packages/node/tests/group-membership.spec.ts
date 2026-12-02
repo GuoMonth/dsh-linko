@@ -120,6 +120,26 @@ test("preserves missing parents and quarantined conflicts across a SQLite restar
   expect(() => node.sendGroup(message(), groupId, "test", "blocked")).toThrowError(expect.objectContaining({ code: "GROUP_MEMBERSHIP_BLOCKED" }));
 });
 
+test("requires a fresh provisioned ID and key for the removed principal's signed MLS rejoin", () => {
+  const initial = commit(1, null, [...commits, { kind: "add", principalId: "person:c", deviceId: "device-c" }]);
+  const removed = commit(2, initial.commitHash, [{ kind: "remove", principalId: "person:c", deviceId: "device-c" }]);
+  for (const attempt of [
+    { principalId: "person:c", deviceId: "stranger", key: stranger.publicKey, expected: "stranger" },
+    { principalId: "person:c", deviceId: "device-c", key: stranger.publicKey, expected: null },
+    { principalId: "person:c", deviceId: "stranger", key: c.publicKey, expected: null },
+    { principalId: "person:other", deviceId: "stranger", key: stranger.publicKey, expected: null },
+  ]) {
+    const deviceKeys = new Map(profile.deviceKeys);
+    deviceKeys.set(attempt.deviceId, attempt.key);
+    const node = start("device-a", { groupProfiles: [{ ...profile, deviceKeys, mlsCoordinatorDeviceId: "device-a" }] });
+    node.groups.import(initial);
+    node.groups.import(removed);
+    const addition = commit(3, removed.commitHash, [{ kind: "add", principalId: attempt.principalId, deviceId: attempt.deviceId }]);
+    expect(node.groups.import(addition).kind).toBe("applied");
+    expect(node.groups.mlsRoster(groupId, "device-a", addition.commitHash).rejoinDeviceId).toBe(attempt.expected);
+  }
+});
+
 test("rejects narrower audiences and expired requests before they create an event or an outbox row", () => {
   const node = start("device-a", { peers: [pairing("device-b")], groupSigningKey: a.privateKey });
   node.groups.import(commit(1, null, commits));
