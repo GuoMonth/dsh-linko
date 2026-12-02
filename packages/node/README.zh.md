@@ -196,3 +196,11 @@ node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("b
 ```
 
 将文件权限设为 `0600`，并用 `LINKO_ACTION_POLICY_FILE=.linko/action-policy.json` 启动节点。文件最多容纳 256 条授权，节点在启动时加载。撤销授权时移除对应记录并重启。过期和撤销会阻止新的批准，并保留先前审计记录。 [策略规格](../../docs/specs/0008-action-policy-boundary.zh.md)
+
+## 可选的 MLS 密文信箱
+
+运行一台专用配对 TLS 节点。用 `LINKO_MLS_MAILBOX_HELPER` 指定相同 Rust `linko-mls` 程序的绝对路径，用 `LINKO_MLS_MAILBOX_GROUPS` 指定一至四个逗号分隔的受保护群组 ID。通过 `LINKO_GROUPS_FILE` 配置各群组的公钥与协调者 ID。用本机成员 API 导入签名成员名单及后续提交。明确配对每个参与成员。选择独立的 `LINKO_DB`，无需配置 MLS 状态目录或群组签名密钥。
+
+启用本机 MLS 的成员可以调用回环接口 `POST /v1/groups/mls-mailbox`。从发件箱复制帖子时，发送 `{"operation":"put","groupId":"group:example","relayPeerId":"device:relay","recipientId":"device:b","eventId":"sha256:…"}`。`stored` 表示中继已保存副本。接收者发送 `{"operation":"pull","groupId":"group:example","relayPeerId":"device:relay"}` 来恢复副本。响应列出已在本地保存的事件 ID。若 `acknowledged` 为 false，可以再次拉取，让中继删除待确认的副本。重复拉取可处理后续页面。通过正常的 MLS 收件箱流程打开已恢复的帖子。
+
+中继可能看到路由元数据。中继离线时直连仍可使用，副本仍有保留期限。Node 集成测试运行无 MLS 密钥的真实中继，检查 SQLite 记录，并验证作者离线时的恢复。 [密文信箱规范](../../docs/specs/0004-group-chat-and-e2ee.zh.md#密文信箱)

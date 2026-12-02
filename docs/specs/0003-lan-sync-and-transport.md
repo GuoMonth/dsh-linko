@@ -80,7 +80,7 @@ A live delivery has a 4-second receipt deadline. If the connection or receipt fa
 
 Persist an event and delivery job before sending. Commit verified receive/dedupe/inbox state before reporting delivery. Response loss causes retry of the same event. This is at-least-once transmission with idempotent local insertion, not exactly-once external effects.
 
-A sender, recipient cache, or explicitly authorized mailbox must retain an online copy for retrieval. If all eligible holders are offline or have deleted content, show delayed/unavailable status; do not promise offline delivery from nothing. Encrypted mailboxes are a later milestone with quota, retention, metadata exposure, and deletion rules.
+A sender, recipient cache, or explicitly authorized mailbox must retain an online copy for retrieval. If all eligible holders are offline or have deleted content, show delayed or unavailable status. Protected groups can explicitly copy a post to a paired ciphertext mailbox with bounded retention and quotas. [Ciphertext mailbox](0004-group-chat-and-e2ee.md#ciphertext-mailbox)
 
 Simple cursor pull and explicit missing dependencies are sufficient initially. Per-actor ranges, digests, peer exchange, and selective replication need their own measured extension; Merkle synchronization is not assumed.
 

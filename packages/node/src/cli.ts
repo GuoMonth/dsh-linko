@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readGroupProfiles, readGroupSigningKey } from "./group-membership.js";
 import { mlsKeySource } from "./mls-key-file.js";
+import { MlsMailbox } from "./mls-mailbox.js";
 import { MlsRuntime } from "./mls-runtime.js";
 import { createNodeServer, createPeerServer } from "./server.js";
 import { NodeStore, readActionGrants, readPeerConfig } from "./store.js";
@@ -33,10 +34,20 @@ if (!mls && groupProfiles.some((profile) => profile.mlsBootstrapCatchup || profi
   throw new Error("MLS catch-up requires the local MLS helper");
 }
 const store = new NodeStore({ peers, actionGrants, groupProfiles, groupSigningKey });
-const peerWss = process.env.LINKO_PEER_WSS !== "0";
 const keyPath = process.env.LINKO_TLS_KEY;
 const certPath = process.env.LINKO_TLS_CERT;
 if ((keyPath && !certPath) || (!keyPath && certPath)) throw new Error("LINKO_TLS_KEY and LINKO_TLS_CERT must be provided together");
+const mailboxGroups = process.env.LINKO_MLS_MAILBOX_GROUPS;
+const mailboxHelper = process.env.LINKO_MLS_MAILBOX_HELPER;
+if ((mailboxGroups === undefined) !== (mailboxHelper === undefined)) {
+  throw new Error("LINKO_MLS_MAILBOX_GROUPS and LINKO_MLS_MAILBOX_HELPER must be configured together");
+}
+if (mailboxGroups !== undefined && (!mailboxHelper || !keyPath || !certPath || mls || groupSigningKey)) {
+  throw new Error("the dedicated MLS mailbox needs TLS and a validator without local MLS state or a signing key");
+}
+const mailbox = mailboxGroups !== undefined && mailboxHelper
+  ? new MlsMailbox(store, mailboxHelper, mailboxGroups.split(",").map((value) => value.trim())) : undefined;
+const peerWss = process.env.LINKO_PEER_WSS !== "0" && !mailbox;
 const discoverySetting = process.env.LINKO_DISCOVERY_INTERFACE;
 const lanDiscovery = discoverySetting === undefined ? undefined : await import("./discovery.js").then(({ discoveryInterface, LanDiscovery }) => {
   const link = discoveryInterface(discoverySetting);
@@ -65,12 +76,13 @@ const discovery = {
   }),
 };
 const localServer = createNodeServer({ store, peerWss, discovery, mls });
-const peerServer = keyPath && certPath ? createPeerServer({ store, peerWss, mls, peerExchange, tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) } }) : null;
+const peerServer = keyPath && certPath ? createPeerServer({ store, peerWss, mls, mailbox, peerExchange, tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) } }) : null;
 
 let closed = false;
 function shutdown(): void {
   if (closed) return;
   closed = true;
+  mailbox?.close();
   const discoveryStopped = Promise.all([lanDiscovery?.close(), rendezvous?.close(), peerExchange?.close()]);
   let remaining = peerServer ? 2 : 1;
   const done = () => {

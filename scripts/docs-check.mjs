@@ -51,6 +51,7 @@ const paired = [
   'docs/decisions/0026-configured-dns-rendezvous.md',
   'docs/decisions/0027-bounded-peer-exchange.md',
   'docs/decisions/0028-mls-secret-service-custody.md',
+  'docs/decisions/0029-mls-ciphertext-mailbox.md',
   'experiments/mls-offline/README.md'
 ];
 

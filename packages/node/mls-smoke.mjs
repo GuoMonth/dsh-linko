@@ -9,16 +9,16 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
-import { GROUP_COMMITS_PATH, MLS_BOOTSTRAP_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
+import { DIRECT_DELIVERY_PATH, GROUP_COMMITS_PATH, MLS_BOOTSTRAP_PATH, MLS_MAILBOX_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
 import { fetchEnvelopes, openProtectedPost } from "../web/dist/api.js";
 import { peerGate } from "./smoke-peer-gate.mjs";
 
 const working = mkdtempSync(join(tmpdir(), "linko-mls-smoke-"));
 const helper = join(import.meta.dirname, "../../native/mls/target/debug/linko-mls");
-const automatic = !process.argv.includes("--manual");
-const automaticRejoin = process.argv.includes("--auto-rejoin");
 const keyring = process.argv.includes("--keyring");
-const automaticBootstrap = process.argv.includes("--auto-bootstrap") || keyring;
+const automatic = !process.argv.includes("--manual") && !keyring;
+const automaticRejoin = process.argv.includes("--auto-rejoin");
+const automaticBootstrap = process.argv.includes("--auto-bootstrap");
 const groupId = "group:protected-fixture";
 const signer = { principalId: "person:authority", deviceId: "device-authority" };
 const authority = generateKeyPairSync("ed25519");
@@ -28,6 +28,8 @@ const devices = ["a", "b", "c", "c-new"].map((label) => ({
 }));
 const [a, b, c, fresh] = devices;
 const initialDevices = [a, b, c];
+const relay = { id: "device-mailbox", directory: join(working, "mailbox") };
+const fixtureNodes = automaticBootstrap ? [...devices, relay] : devices;
 
 function ownFile(path, value) {
   writeFileSync(path, value, { mode: 0o600 });
@@ -46,8 +48,10 @@ function storeKeyringKey(device, entry) {
 
 function prepare(device) {
   mkdirSync(device.directory, { mode: 0o700 });
-  device.state = join(device.directory, device === fresh ? "mls state #?" : "mls");
-  mkdirSync(device.state, { mode: 0o700 });
+  if (device !== relay) {
+    device.state = join(device.directory, device === fresh ? "mls state #?" : "mls");
+    mkdirSync(device.state, { mode: 0o700 });
+  }
   device.db = join(device.directory, "node.sqlite");
   if (keyring && device === b) {
     assert.ok(process.env.LINKO_TEST_KEYRING_CONTROL && process.env.DBUS_SESSION_BUS_ADDRESS);
@@ -55,7 +59,7 @@ function prepare(device) {
     device.readKeyringEntry = "read";
     storeKeyringKey(device, device.stateKeyringEntry);
     storeKeyringKey(device, device.readKeyringEntry);
-  } else {
+  } else if (device !== relay) {
     device.readKeyPath = join(device.directory, "read.key");
     ownFile(device.readKeyPath, randomBytes(32));
   }
@@ -68,16 +72,18 @@ function prepare(device) {
     "-keyout", join(device.directory, "tls.key"), "-out", join(device.directory, "tls.crt"),
   ], { stdio: "ignore" });
   device.pin = new X509Certificate(readFileSync(join(device.directory, "tls.crt"))).fingerprint256;
-  ownFile(join(device.directory, "group.key"), device.keys.privateKey.export({ type: "pkcs8", format: "pem" }));
+  if (device !== relay) ownFile(join(device.directory, "group.key"), device.keys.privateKey.export({ type: "pkcs8", format: "pem" }));
   ownFile(join(device.directory, "groups.json"), JSON.stringify({ groups: [{
     groupId,
     authority: { ...signer, publicKey: publicPem(authority) },
     deviceKeys: Object.fromEntries(devices.map((member) => [member.id, publicPem(member.keys)])),
     mlsCoordinatorDeviceId: a.id,
-    mlsBootstrapCatchup: automaticBootstrap,
-    mlsRemovalCatchup: automatic,
-    mlsRejoinCatchup: automaticRejoin,
-    ...(device === a ? {} : { membershipSourcePeerId: a.id }),
+    ...(device === relay ? {} : {
+      mlsBootstrapCatchup: automaticBootstrap,
+      mlsRemovalCatchup: automatic,
+      mlsRejoinCatchup: automaticRejoin,
+      ...(device === a ? {} : { membershipSourcePeerId: a.id }),
+    }),
   }] }));
 }
 
@@ -89,7 +95,9 @@ async function start(device) {
       LINKO_PEER_HOST: "127.0.0.1", LINKO_PEER_PORT: "0",
       LINKO_TLS_KEY: file("tls.key"), LINKO_TLS_CERT: file("tls.crt"),
       LINKO_PEERS_FILE: file("peers.json"), LINKO_GROUPS_FILE: file("groups.json"),
-      LINKO_GROUP_SIGNING_KEY: file("group.key"), LINKO_MLS_HELPER: helper, LINKO_MLS_STATE_DIR: device.state,
+      ...(device === relay
+        ? { LINKO_MLS_MAILBOX_HELPER: helper, LINKO_MLS_MAILBOX_GROUPS: groupId }
+        : { LINKO_GROUP_SIGNING_KEY: file("group.key"), LINKO_MLS_HELPER: helper, LINKO_MLS_STATE_DIR: device.state }),
       ...(device.readKeyPath ? { LINKO_MLS_READ_KEY_FILE: device.readKeyPath } : {}),
       ...(device.stateKeyringEntry ? {
         LINKO_MLS_STATE_KEYRING_ENTRY: device.stateKeyringEntry,
@@ -554,6 +562,114 @@ async function verifyKeyringHandover(bootstrap, eventId, content) {
   console.log("The isolated Secret Service protected MLS state and read keys through restart, offline export, and collection lock");
 }
 
+function mailboxRows() {
+  const database = new DatabaseSync(relay.db, { readOnly: true });
+  try { return database.prepare("SELECT * FROM mls_mailbox ORDER BY rowid").all(); }
+  finally { database.close(); }
+}
+
+function mailboxWire({ facts: _facts, eventId: _eventId, cursor: _cursor, originPeerId: _origin, ...envelope }) {
+  return envelope;
+}
+
+async function verifyMailbox(bootstrap) {
+  await start(relay);
+  await request(relay, "/v1/groups/membership", bootstrap);
+  const mailboxPath = "/v1/groups/mls-mailbox";
+  const mailboxRequest = (device, body, status = 200) =>
+    request(device, mailboxPath, { relayPeerId: relay.id, groupId, ...body }, status);
+  const relayRequest = (device, body) => pairedJson(device, relay, MLS_MAILBOX_PATH, { groupId, ...body });
+
+  await assert.rejects(pairedJson(a, relay, DIRECT_DELIVERY_PATH, { envelope: { cover: { title: "Unprotected" } } }),
+    { message: "peer returned 404" });
+  await assert.rejects(relayRequest(fresh, { operation: "pull" }), { message: "peer returned 404" });
+  await assert.rejects(pairedJson(b, c, MLS_MAILBOX_PATH, { groupId, operation: "pull" }), { message: "peer returned 404" });
+  b.gate.block();
+  relay.gate.block();
+  const content = { text: "Private content retrieved from the isolated relay" };
+  const { envelope } = await control(a, "encrypt", bootstrap, { content });
+  const sent = await deliver(a, envelope, "offline-mailbox");
+  const post = { operation: "put", eventId: sent.eventId, recipientId: b.id };
+  const pull = { operation: "pull" };
+  const inboxPath = "/v1/inbox/" + encodeURIComponent(sent.eventId);
+  assert.equal((await mailboxRequest(a, post, 503)).error.code, "MAILBOX_UNAVAILABLE");
+  assert.equal((await mailboxRequest(b, pull, 503)).error.code, "MAILBOX_UNAVAILABLE");
+  await request(b, inboxPath, undefined, 404);
+  assert.equal(mailboxRows().length, 0);
+
+  relay.gate.allow();
+  assert.deepEqual(await mailboxRequest(a, post), { stored: true, eventId: sent.eventId });
+  const rows = mailboxRows();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].recipient_id, b.id);
+  assert.equal(rows[0].sender_id, a.id);
+  const stored = JSON.parse(rows[0].envelope_json);
+  assert.equal(stored.body.ciphertext, envelope.body.ciphertext);
+  assert.ok(!rows[0].envelope_json.includes(content.text));
+  assert.ok(!existsSync(join(relay.directory, "group.key")) && !existsSync(join(relay.directory, "mls")));
+  assert.deepEqual((await request(relay, "/v1/inbox")).events, []);
+  await assert.rejects(relayRequest(c, { operation: "put", recipientId: b.id, envelope: stored }), { message: "peer returned 403" });
+  assert.deepEqual(await mailboxRequest(c, pull), { eventIds: [], acknowledged: true });
+  await relayRequest(c, { operation: "ack", eventIds: [sent.eventId] });
+  assert.deepEqual(await mailboxRequest(a, post), { stored: true, eventId: sent.eventId });
+  assert.deepEqual(mailboxRows(), rows);
+
+  await stop(relay, "SIGKILL");
+  await start(relay);
+  await stop(a);
+  const fetched = { posts: [{ senderId: a.id, envelope: stored }] };
+  assert.deepEqual(await relayRequest(b, pull), fetched);
+  assert.deepEqual(await relayRequest(b, pull), fetched);
+  const savedCursor = (await request(b, "/v1/sync")).nextCursor;
+  assert.deepEqual(await mailboxRequest(b, pull), { eventIds: [sent.eventId], acknowledged: true });
+  assert.equal((await request(b, inboxPath)).originPeerId, a.id);
+  assert.deepEqual(await control(b, "open", bootstrap, { eventId: sent.eventId }), { content });
+  assert.deepEqual(await mailboxRequest(b, pull), { eventIds: [], acknowledged: true });
+  assert.deepEqual(mailboxRows(), []);
+
+  b.gate.allow();
+  await start(a);
+  await confirmed(sent.eventId, [b.id, c.id]);
+  const events = (await request(b, "/v1/sync?cursor=" + encodeURIComponent(savedCursor))).events;
+  assert.deepEqual(events.map((event) => event.eventId), [sent.eventId]);
+  assert.deepEqual(await mailboxRequest(a, post), { stored: true, eventId: sent.eventId });
+  const expired = new DatabaseSync(relay.db);
+  try { expired.prepare("UPDATE mls_mailbox SET expires_at = 1 WHERE event_id = ?").run(sent.eventId); }
+  finally { expired.close(); }
+  assert.deepEqual(await mailboxRequest(b, pull), { eventIds: [], acknowledged: true });
+
+  // The normal signer can produce a protected-looking envelope. The relay
+  // validates the OpenMLS wire format before SQLite receives the bytes.
+  b.gate.block();
+  c.gate.block();
+  const invalid = await deliver(a, {
+    ...envelope, body: { ...envelope.body, ciphertext: Buffer.from("not an MLS private message").toString("base64url") },
+  }, "mailbox-invalid-ciphertext");
+  await assert.rejects(relayRequest(a, { operation: "put", recipientId: b.id, envelope: mailboxWire(invalid.event) }),
+    { message: "peer returned 409" });
+
+  const copies = [];
+  for (let index = 0; index <= 32; index += 1) {
+    const next = await control(a, "encrypt", bootstrap, { content: { text: `Mailbox quota message ${index}` } });
+    const message = await deliver(a, next.envelope, "mailbox-quota-" + index);
+    copies.push({ operation: "put", recipientId: b.id, envelope: mailboxWire(message.event) });
+  }
+  for (const copy of copies.slice(0, 32)) await relayRequest(a, copy);
+  await assert.rejects(relayRequest(a, copies[32]), { message: "peer returned 429" });
+  assert.deepEqual(await relayRequest(a, copies[0]), { stored: true, eventId: copies[0].envelope.id });
+  assert.equal(mailboxRows().length, 32);
+  b.gate.allow();
+  c.gate.allow();
+
+  assert.deepEqual(await mailboxRequest(a, { ...post, recipientId: c.id }), { stored: true, eventId: sent.eventId });
+  const removal = membership(2, bootstrap.commitHash, [{ kind: "remove", principalId: c.principal, deviceId: c.id }]);
+  await request(relay, "/v1/groups/membership", removal);
+  await assert.rejects(relayRequest(c, pull), { message: "peer returned 404" });
+  assert.deepEqual(await mailboxRequest(b, pull), { eventIds: [], acknowledged: true });
+  assert.deepEqual(mailboxRows(), []);
+  console.log("A dedicated relay stored only signed OpenMLS ciphertext, survived restart, and recovered once while the direct sender was offline");
+}
+
 async function verifyAutomaticBootstrap() {
   await Promise.all([a, b].map(start));
   const bootstrap = initialRoster();
@@ -593,7 +709,7 @@ async function verifyAutomaticBootstrap() {
   for (const device of [b, c]) {
     assert.deepEqual(await control(device, "open", bootstrap, { eventId: sent.eventId }), { content });
   }
-  if (keyring) await verifyKeyringHandover(bootstrap, sent.eventId, content);
+  await verifyMailbox(bootstrap);
   const removal = membership(2, bootstrap.commitHash, [{ kind: "remove", principalId: c.principal, deviceId: c.id }]);
   await request(a, "/v1/groups/membership", removal);
   await assert.rejects(pullBootstrap(b, a, bootstrap), { message: "peer returned 409" });
@@ -635,6 +751,12 @@ async function verifyProtectedGroup() {
   assert.equal((await mlsStatus(b, first.eventId)).state, "ready");
   assertCiphertext(a, first.eventId, envelope.body.ciphertext, initial, true);
   assertCiphertext(b, first.eventId, envelope.body.ciphertext, initial);
+  if (keyring) {
+    // Exercise custody without polling MLS state during automatic bootstrap.
+    assert.deepEqual(await control(b, "open", bootstrap, { eventId: first.eventId }), { content: initial });
+    await verifyKeyringHandover(bootstrap, first.eventId, initial);
+    return;
+  }
 
   await stop(a, "SIGKILL");
   await stop(b, "SIGKILL");
@@ -747,13 +869,13 @@ async function verifyProtectedGroup() {
 }
 
 try {
-  for (const device of devices) {
+  for (const device of fixtureNodes) {
     prepare(device);
     device.gate = await peerGate();
   }
   const secrets = new Map();
-  for (const device of devices) {
-    const peers = devices.filter((peer) => peer !== device).map((peer) => {
+  for (const device of fixtureNodes) {
+    const peers = fixtureNodes.filter((peer) => peer !== device).map((peer) => {
       const pair = [device.id, peer.id].sort().join(":");
       if (!secrets.has(pair)) secrets.set(pair, randomBytes(32).toString("hex"));
       return { peerId: peer.id, label: peer.id, endpoint: "https://127.0.0.1:" + peer.gate.port,
@@ -764,10 +886,10 @@ try {
   if (automaticBootstrap) await verifyAutomaticBootstrap();
   else await verifyProtectedGroup();
 } catch (error) {
-  for (const device of devices) if (device.logs) console.error(device.id, device.logs);
+  for (const device of fixtureNodes) if (device.logs) console.error(device.id, device.logs);
   throw error;
 } finally {
-  await Promise.allSettled(devices.map((device) => stop(device, "SIGKILL")));
-  await Promise.allSettled(devices.map((device) => device.gate?.close()));
+  await Promise.allSettled(fixtureNodes.map((device) => stop(device, "SIGKILL")));
+  await Promise.allSettled(fixtureNodes.map((device) => device.gate?.close()));
   rmSync(working, { recursive: true, force: true });
 }

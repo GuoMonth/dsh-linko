@@ -532,6 +532,17 @@ export class NodeStore {
     return this.insert(value, attemptId, undefined, `peer:${peerId}`, peerId);
   }
 
+  verifyMailboxPost(value: unknown, groupId: string, senderId: string, recipientId: string) {
+    const envelope = asEnvelope(value);
+    const { sequence, headHash } = this.groups.inspectMls(groupId);
+    if (headHash === null || policyRecord(envelope.group)?.groupId !== groupId) {
+      throw new StoreError("GROUP_SCOPE_INVALID", "mailbox post needs the requested protected group");
+    }
+    this.groups.verifyPost(envelope, unsignedGroupDigest(envelope), senderId);
+    this.groups.requireCurrent(envelope, recipientId, senderId, "inbound", this.clock());
+    return { envelope, sequence, headHash };
+  }
+
   sync(token?: string, limit = MAX_BATCH): SyncResult {
     const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), MAX_BATCH); const epoch = this.logEpoch;
     const maxCursor = Number(asRow(this.db.prepare("SELECT MAX(change_cursor) AS max_cursor FROM changes").get())?.max_cursor ?? 0); const start = decodeCursor(token, epoch, maxCursor);

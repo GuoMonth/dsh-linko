@@ -120,6 +120,12 @@ The helper rejects unavailable sessions, missing or locked entries, ambiguous ma
 
 For a same-device handover, stop the source cleanly and keep it stopped after capture. Start the replacement process with the exported `mls.sqlite`, its target key, the original node database and identity, and the original read-result key. Devices that have used a later state should rejoin with a fresh device identity. [Export decision](../decisions/0023-encrypted-mls-state-export.md)
 
+## Ciphertext mailbox
+
+An operator can designate a paired relay for up to four protected groups. The relay uses a current signed membership copy and selects one recipient per upload. Members may copy their own signed MLS posts from the outbox, including after a direct delivery attempt fails. The relay verifies the sender and recipient against the current roster, validates the signed envelope and private MLS application wire format, and stores only the protected envelope and routing fields. The relay peer listener exposes only the mailbox route. Import subsequent signed roster changes on the relay.
+
+The relay keeps a copy for up to 15 minutes while the membership head is current and unquarantined. It accepts up to 32 copies per recipient and 128 total. A recipient requests its own page of up to two copies and verifies each sender, roster, and signature before local durable insertion. The recipient acknowledges a copy after insertion. The same event ID drives mailbox and direct delivery deduplication. Failed relay requests leave the existing direct outbox and locally accepted inbox entries intact. [Mailbox decision](../decisions/0029-mls-ciphertext-mailbox.md) · [Operator setup](../../packages/node/README.md#optional-mls-ciphertext-mailbox)
+
 ## Evidence before release
 
 Separate the delivery milestone from the E2EE milestone. The 500 profile needs 2/50/200/500-principal tests at the actual supported device count. Record p95 latency, sender/receiver bytes, queue depth, connection count, receipt amplification, and recovery time.
