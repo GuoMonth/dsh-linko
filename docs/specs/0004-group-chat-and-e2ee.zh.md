@@ -76,7 +76,7 @@
 
 配对的 HTTPS 监听器通过 `POST /v1/peer/mls-removal` 接收 `{groupId, sequence, headHash}`，返回这些字段及一条编码的 `commit`。来源是配置的协调者，返回已提交结果前重新检查当前名单和签名版本。已移除设备及非协调者来源均无法取得提交。版本不可用或不匹配时不会返回部分结果。请求方将响应限制为 97 KiB，与签名名单补取共用每节点一个在途操作的限制，按现有退避重试。
 
-回环 `GET /v1/groups/mls` 接受 `groupId` 或已收到的受保护群帖 `eventId`。缺少签名名单时返回 `waiting_roster`，辅助进程落后时返回 `waiting_mls`，已应用匹配纪元时返回 `ready`，已知分叉或版本不一致时返回 `blocked`。此前名单上的群帖返回 `old_epoch`，包括未读消息。密文仍保存在事件日志中。`ready` 表示可以尝试打开当前纪元的消息。OpenMLS 继续验证每条消息并拒绝重放。 [补取决策](../decisions/0018-automatic-mls-removal-catchup.zh.md)
+回环 `GET /v1/groups/mls` 接受 `groupId` 或已收到的受保护群帖 `eventId`。缺少签名名单时返回 `waiting_roster`，辅助进程能继续补取时返回 `waiting_mls`，需要新设备时返回 `rejoin_required`，已应用匹配纪元时返回 `ready`，已知分叉或版本不一致时返回 `blocked`。此前名单上的群帖返回 `old_epoch`，包括未读消息。密文仍保存在事件日志中。`ready` 表示可以尝试打开当前纪元的消息。OpenMLS 继续验证每条消息并拒绝重放。 [补取决策](../decisions/0018-automatic-mls-removal-catchup.zh.md)
 
 ## 可重试 MLS 读取
 
@@ -101,6 +101,12 @@
 配对初始化就绪后，同一协调者可以连续执行单设备移除和新设备加入。每次加入都用已配置的新设备和群已接受成员历史中未使用的密钥恢复上一次被移除的主体。完成每次加入后再推进签名名单。
 
 协调者保留当前移除或加入的输出及此前最多八个控制纪元。请求设备使用自己固定证书的 TLS 配对、适用签名成员头和精确的下一序号。存续设备仅收到对应的 MLS 提交。原加入设备在仍是活跃成员且请求的成员头尚在保留范围时，可以获取匹配的 Welcome。请求者只要不在当前名单或请求的名单，就无法获取控制消息。设备错过窗口后必须使用获准的新身份返回。档案不含应用消息密钥。 [控制历史决策](../decisions/0030-bounded-mls-control-history.zh.md)
+
+## 从过时 MLS 状态恢复
+
+当前成员的第一条缺失控制超出保留窗口时，`GET /v1/groups/mls` 返回 `rejoin_required`。初始化后，空白本地状态没有适用 Welcome 时也报告此状态。更早的签名消息仍报告 `old_epoch`。节点可继续接收获准的当前密文，并保持受保护发送和读取校验。
+
+撤销受影响的设备后，为替换设备配置新身份和独立本地状态。通过签名加入和 OpenMLS Welcome 启动替换设备。过时的 SQLCipher 副本继续密封并离线保存。固定协调者丢失最新状态时，初始化一个新群。 [恢复决策](../decisions/0031-stale-mls-state-recovery.zh.md)
 
 ## Web 收件箱中的加密群帖
 

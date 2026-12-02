@@ -53,6 +53,7 @@ const paired = [
   'docs/decisions/0028-mls-secret-service-custody.md',
   'docs/decisions/0029-mls-ciphertext-mailbox.md',
   'docs/decisions/0030-bounded-mls-control-history.md',
+  'docs/decisions/0031-stale-mls-state-recovery.md',
   'experiments/mls-offline/README.md'
 ];
 

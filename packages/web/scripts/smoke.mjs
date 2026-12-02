@@ -655,6 +655,9 @@ async function main() {
     const waiting = render.detailView({ ...detail, protectedPost: { state: 'waiting_mls' } }, handlers);
     check('a missing epoch has a recovery status and an explicit retry',
       allText(waiting).includes('等待 MLS 纪元补齐') && allText(waiting).includes('重试打开'));
+    const rejoin = render.detailView({ ...detail, protectedPost: { state: 'rejoin_required' } }, handlers);
+    check('expired MLS control asks for a fresh device without offering an open retry',
+      allText(rejoin).includes('授权新设备重新加入') && !allText(rejoin).includes('重试打开'));
     const old = render.detailView({ ...detail, protectedPost: { state: 'old_epoch' } }, handlers);
     check('old-epoch posts report unavailable content', allText(old).includes('已结束的纪元'));
     const payload = '<img src=x onerror=alert(1)>';
