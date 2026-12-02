@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { decodeDiscoveryEvent, decodeRendezvousHints, DiscoveryHints, LanDiscovery, RendezvousDiscovery } from "../src/discovery.js";
+import { decodeDiscoveryEvent, decodeDiscoveryHints, DiscoveryHints, LanDiscovery, liveDiscoveryHints, RendezvousDiscovery } from "../src/discovery.js";
 
 function instance(name: string): string { return name + "._linko._tcp.local."; }
 
@@ -56,13 +56,18 @@ test("keeps discovery inactive when the optional helper cannot start", async () 
 
 test("bounds a rendezvous snapshot and keeps the earliest lifetime per endpoint", () => {
   const hint = { address: "192.0.2.15", port: 8788, ttlMs: 2_000 };
-  const decode = (hints: unknown[]) => decodeRendezvousHints(JSON.stringify({ hints }), 1_000);
+  const decode = (hints: unknown[]) => decodeDiscoveryHints({ hints }, 1_000, 120_000);
   expect(decode([hint, { ...hint, ttlMs: 1_000, peerId: "ignored" }])).toEqual([
     { endpoint: "https://192.0.2.15:8788", version: "1", expiresAt: 2_000 },
   ]);
-  expect(() => decode(Array.from({ length: 17 }, () => hint))).toThrow(/invalid rendezvous response/);
-  expect(() => decode([{ ...hint, ttlMs: 120_001 }])).toThrow(/invalid rendezvous hint/);
-  expect(() => decode([{ ...hint, address: "node.mesh.test." }])).toThrow(/invalid rendezvous hint/);
+  expect(() => decode(Array.from({ length: 17 }, () => hint))).toThrow(/invalid discovery response/);
+  expect(() => decode([{ ...hint, ttlMs: 120_001 }])).toThrow(/invalid discovery hint/);
+  expect(() => decode([{ ...hint, address: "node.mesh.test." }])).toThrow(/invalid discovery hint/);
+  expect(() => decode([{ ...hint, address: "127.0.0.1" }])).toThrow(/invalid discovery hint/);
+  const now = performance.now();
+  const stale = decodeDiscoveryHints({ hints: [hint] }, now - 3_000, 120_000);
+  const live = decodeDiscoveryHints({ hints: [{ ...hint, address: "192.0.2.16" }] }, now, 120_000);
+  expect(liveDiscoveryHints([...stale, ...live, ...live])).toEqual([{ endpoint: "https://192.0.2.16:8788", version: "1" }]);
   expect(() => new RendezvousDiscovery("mesh.test:53", "mesh.test.")).toThrow(/IPv4 DNS server/);
   expect(() => new RendezvousDiscovery("192.0.2.53:53", "mesh.test")).toThrow(/fully qualified/);
 });

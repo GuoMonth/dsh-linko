@@ -14,7 +14,7 @@ Working unicast IP reachability and permitted ports are prerequisites. No Linko-
 
 Establish peer trust through explicit pairing and out-of-band key verification. Endpoint changes preserve peer identity. Optional mDNS/DNS-SD advertisements provide only endpoint and version hints on the local link. Peer trust remains subject to pairing.
 
-Configured DNS rendezvous provides endpoint hints for routed segments. Bounded peer exchange remains planned. Delivery needs a permitted IP path. Discovery, task-query expansion, and state synchronization have separate budgets.
+Configured DNS rendezvous and explicitly scoped peer exchange provide endpoint hints for routed segments. Delivery needs a permitted IP path. Discovery, task-query expansion, and state synchronization have separate budgets.
 
 The IPv4 LAN prototype opts in by selecting a local non-loopback address on the peer listener's interface. DNS-SD advertises `_linko._tcp.local` with an ephemeral instance name, HTTPS address and port, and protocol version. The node lists up to 64 untrusted hints on loopback `GET /v1/discovery`, deduplicated by endpoint. The `mdns-sd` library schedules queries and announcements and expires records according to DNS-SD lifetimes. Goodbye or expiry removes the hint. If the discovery helper exits, the route reports inactive and clears the hints. Discovery has no write path to the peer directory. [ADR 0016](../decisions/0016-lan-discovery-hints.md)
 
@@ -25,6 +25,14 @@ Set `LINKO_RENDEZVOUS_DNS` to a numeric IPv4 resolver address and port and `LINK
 Resolve up to eight in-domain PTR instances per browse using one SRV target, TXT version `v=1`, and up to two usable IPv4 addresses per instance. Include only in-domain targets. Deduplicate by HTTPS endpoint. Each hint expires at the earliest relevant DNS lifetime, with a 120-second maximum. Refresh after startup jitter and then every 30 to 35 seconds after each attempt. The helper caps a browse at four seconds.
 
 On loopback, `GET /v1/discovery` adds `rendezvous: {active, hints}` when configured. Its status is independent of multicast discovery. A failed browse reports inactive and lets existing hints expire. A successful browse replaces the snapshot. Hint collection leaves the paired peer directory unchanged. [Rendezvous decision](../decisions/0026-configured-dns-rendezvous.md)
+
+## Bounded peer exchange
+
+Configure `LINKO_PEER_EXCHANGE_FILE` with an owner-only JSON file. Its `sources` array names up to four paired nodes. The optional `shareWith` object maps up to thirty-two paired reader IDs to at most sixteen configured peer IDs each. Only usable routed IPv4 addresses are shared.
+
+On the paired HTTPS listener, `POST /v1/peer/discovery-hints` accepts an empty JSON object of at most 1 KiB. The node authorizes the paired requester against `shareWith` and returns `{hints: [{address, port, ttlMs}]}`. The snapshot contains no peer labels, credentials or membership data. Readers allow up to 4 KiB of response and at most 60 seconds of lifetime per hint. The route admits one successful snapshot per reader every 20 seconds. Poll sources sequentially with startup jitter and a 30 to 35 second delay after each round.
+
+Loopback `GET /v1/discovery` adds `peerExchange: {active, hints}` when configured. The snapshot deduplicates current endpoints and omits expired hints. Imported hints leave the pairing directory unchanged. Only explicitly configured local shares are eligible for advertisement. [Peer exchange decision](../decisions/0027-bounded-peer-exchange.md)
 
 ## Pull contract
 

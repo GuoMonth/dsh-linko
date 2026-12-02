@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import net from "node:net";
+import { peerGate } from "./smoke-peer-gate.mjs";
 
 const root = join(import.meta.dirname, "..", "..");
 const wss = process.argv.includes("--wss");
@@ -37,34 +38,6 @@ function freePort(host = "127.0.0.1") {
       server.close(() => resolve(address.port));
     });
   });
-}
-async function peerGate(targetPort) {
-  const sockets = new Set();
-  let enabled = true;
-  const server = net.createServer((client) => {
-    if (!enabled) { client.destroy(); return; }
-    const peer = net.connect(targetPort, "127.0.0.1");
-    const close = () => { client.destroy(); peer.destroy(); };
-    for (const socket of [client, peer]) {
-      sockets.add(socket);
-      socket.on("error", close);
-      socket.once("close", () => { sockets.delete(socket); close(); });
-    }
-    client.pipe(peer).pipe(client);
-  });
-  await once(server.listen(0, "127.0.0.1"), "listening");
-  return {
-    port: server.address().port,
-    block() {
-      enabled = false;
-      for (const socket of sockets) socket.destroy();
-    },
-    allow() { enabled = true; },
-    async close() {
-      for (const socket of sockets) socket.destroy();
-      await new Promise((resolve) => server.close(resolve));
-    },
-  };
 }
 function fingerprint(path) {
   const output = execFileSync("openssl", ["x509", "-in", path, "-noout", "-fingerprint", "-sha256"], { encoding: "utf8" });
