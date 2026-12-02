@@ -136,6 +136,30 @@ fn wire(value: &str) -> Result<MlsMessageIn> {
     MlsMessageIn::tls_deserialize_exact(bytes).map_err(|_| "invalid_mls_message")
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MailboxMessage {
+    group_id: String,
+    sequence: u64,
+    ciphertext: String,
+}
+
+fn check_mailbox_message() -> Result<Value> {
+    let message: MailboxMessage =
+        serde_json::from_reader(io::stdin().take(MAX_INPUT)).map_err(|_| "invalid_request")?;
+    let protocol = wire(&message.ciphertext)?
+        .try_into_protocol_message()
+        .map_err(|_| "invalid_mls_message")?;
+    if protocol.wire_format() != WireFormat::PrivateMessage
+        || protocol.content_type() != ContentType::Application
+        || protocol.group_id().as_slice() != message.group_id.as_bytes()
+        || protocol.epoch().as_u64() != message.sequence
+    {
+        return Err("invalid_mls_message");
+    }
+    Ok(json!({ "valid": true }))
+}
+
 fn verified_package(provider: &Provider, value: &str) -> Result<KeyPackage> {
     let MlsMessageBodyIn::KeyPackage(package) = wire(value)?.extract() else {
         return Err("invalid_mls_message");
@@ -686,6 +710,12 @@ impl Request {
 fn run() -> Result<Value> {
     let mut args = env::args_os().skip(1);
     let path = args.next().ok_or("state_path_required")?;
+    if path == "--check-mailbox-message" {
+        if args.next().is_some() {
+            return Err("invalid_arguments");
+        }
+        return check_mailbox_message();
+    }
     if path == "--export-state" {
         let source = args.next().ok_or("state_path_required")?;
         let target = args.next().ok_or("export_path_required")?;

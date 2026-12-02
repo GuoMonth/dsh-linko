@@ -32,3 +32,4 @@
 - [0026 配置式 DNS rendezvous](0026-configured-dns-rendezvous.zh.md)
 - [0027 有界 Peer 交换](0027-bounded-peer-exchange.zh.md)
 - [0028 通过 Secret Service 保管 MLS 密钥](0028-mls-secret-service-custody.zh.md)
+- [0029 MLS 密文信箱](0029-mls-ciphertext-mailbox.zh.md)

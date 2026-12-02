@@ -196,3 +196,11 @@ Inspect the exact request in the inbox, including its event ID, action ID, capab
 ```
 
 Set mode `0600` and start the node with `LINKO_ACTION_POLICY_FILE=.linko/action-policy.json`. The file can contain up to 256 grants. The node loads the file at startup. To revoke a grant, remove its entry and restart. Expiry and revocation block new approvals and preserve prior audit records. [Policy specification](../../docs/specs/0008-action-policy-boundary.md)
+
+## Optional MLS ciphertext mailbox
+
+Run a dedicated paired TLS node. Configure `LINKO_MLS_MAILBOX_HELPER` with the absolute path to the same Rust `linko-mls` binary and set `LINKO_MLS_MAILBOX_GROUPS` to one to four comma-separated protected group IDs. Provide each group's public keys and coordinator ID through `LINKO_GROUPS_FILE`. Import the signed roster and subsequent commits through the local membership API. Pair each participating member explicitly. Use a dedicated `LINKO_DB` and omit the MLS state directory and group signing key.
+
+A member with local MLS enabled can call `POST /v1/groups/mls-mailbox` on its loopback API. To copy a post from the outbox, send `{"operation":"put","groupId":"group:example","relayPeerId":"device:relay","recipientId":"device:b","eventId":"sha256:…"}`. The `stored` response records a relay copy. To recover available copies on the recipient, send `{"operation":"pull","groupId":"group:example","relayPeerId":"device:relay"}`. The response lists locally stored event IDs. If `acknowledged` is false, repeat the pull to let the relay remove the pending copies. Repeat the pull to process further pages. Open recovered posts through the normal MLS Inbox flow.
+
+The relay may observe routing metadata. An offline relay leaves direct delivery available and its copies remain subject to expiry. The Node integration runs a real relay with no MLS keys, checks the SQLite records, and verifies recovery while the author is offline. [Ciphertext mailbox specification](../../docs/specs/0004-group-chat-and-e2ee.md#ciphertext-mailbox)

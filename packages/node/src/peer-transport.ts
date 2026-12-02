@@ -16,8 +16,9 @@ export const PEER_HINTS_PATH = "/v1/peer/discovery-hints";
 export const MLS_BOOTSTRAP_PATH = "/v1/peer/mls-bootstrap";
 export const MLS_REMOVAL_PATH = "/v1/peer/mls-removal";
 export const MLS_REJOIN_PATH = "/v1/peer/mls-rejoin";
+export const MLS_MAILBOX_PATH = "/v1/peer/mls-mailbox";
 type PeerJsonPath = typeof DIRECT_DELIVERY_PATH | typeof GROUP_DELIVERY_PATH | typeof GROUP_COMMITS_PATH
-  | typeof PEER_HINTS_PATH | typeof MLS_BOOTSTRAP_PATH | typeof MLS_REMOVAL_PATH | typeof MLS_REJOIN_PATH;
+  | typeof PEER_HINTS_PATH | typeof MLS_BOOTSTRAP_PATH | typeof MLS_REMOVAL_PATH | typeof MLS_REJOIN_PATH | typeof MLS_MAILBOX_PATH;
 const TLS_TIMEOUT_MS = 2500;
 const HTTPS_TIMEOUT_MS = 4000;
 
