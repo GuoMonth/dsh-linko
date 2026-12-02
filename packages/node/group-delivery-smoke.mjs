@@ -28,6 +28,8 @@ const pairingSecrets = new Map();
 const containers = new Set();
 const networks = [];
 let paused;
+let discoveryBridge = lab;
+let secondBridge = otherLab;
 
 function docker(...args) {
   return execFileSync("docker", args, { encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -91,8 +93,8 @@ function runDevice(device, peers, app, groups, peerWss = true) {
   })) }));
   const uid = process.getuid?.();
   const gid = process.getgid?.();
-  const bridges = [discovery && device === c ? otherLab : lab];
-  if (discovery && device === a) bridges.push(otherLab);
+  const bridges = [discovery && device === c ? secondBridge : discoveryBridge];
+  if (discovery && device === a) bridges.push(secondBridge);
   docker("create", "--name", device.name, ...bridges.flatMap((bridge) => ["--network", bridge]), "--cap-drop", "ALL",
     "--security-opt", "no-new-privileges",
     ...(uid === undefined || gid === undefined ? [] : ["--user", uid + ":" + gid]),
@@ -352,9 +354,18 @@ function addressOn(device, bridge) {
   return docker("inspect", "--format", "{{(index .NetworkSettings.Networks " + JSON.stringify(bridge) + ").IPAddress}}", device.name);
 }
 
+function selectDiscoveryBridge() {
+  const address = docker("exec", a.name, "node", "--input-type=module", "-e", `
+    import { networkInterfaces } from "node:os";
+    console.log(networkInterfaces().eth0.find((entry) => entry.family === "IPv4").address);
+  `);
+  if (address === addressOn(a, secondBridge)) [discoveryBridge, secondBridge] = [secondBridge, discoveryBridge];
+  assert.equal(address, addressOn(a, discoveryBridge), "eth0 must attach to one of the fixture bridges");
+}
+
 async function testDiscovery() {
-  const addresses = [a, b].map((device) => addressOn(device, lab));
-  const otherAddress = addressOn(a, otherLab);
+  const addresses = [a, b].map((device) => addressOn(device, discoveryBridge));
+  const otherAddress = addressOn(a, secondBridge);
   assert.ok(otherAddress && otherAddress !== addresses[0]);
   docker("exec", c.name, "node", "--input-type=module", "-e", `
     import { connect } from "node:net";
@@ -403,6 +414,7 @@ try {
       ? groups.map((group) => ({ ...group, membershipSourcePeerId: a.id }))
       : groups;
     runDevice(device, peers, app, discovery ? [] : profiles);
+    if (discovery && device === a) selectDiscoveryBridge();
   }
   for (const device of devices) await waitFor(device.id + " startup", () => request(device, "/v1/health").nodeId === device.id);
 
