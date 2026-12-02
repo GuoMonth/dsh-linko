@@ -96,6 +96,12 @@ Set `mlsRejoinCatchup` alongside `mlsRemovalCatchup` on participating profiles. 
 
 The coordinator retains the single removal artifact when committing the addition and serves it through the existing removal route to devices active at both signed heads. Retained devices at epoch 1 recover sequence 2 before applying sequence 3. The admitted device starts directly at sequence 3. Earlier application epochs stay unavailable. A coordinator that completed the addition on older software may lack the earlier removal artifact. [Automatic rejoin decision](../decisions/0024-automatic-mls-rejoin.md)
 
+## Bounded MLS control history
+
+Once the paired bootstrap is ready, the same coordinator may apply successive single-device removals and fresh-device additions. Each addition restores the last removed principal with a new provisioned device and a key unused in the group's accepted roster history. Complete each addition before advancing the signed roster again.
+
+The coordinator retains the current removal or addition output and up to eight preceding control epochs. Requesters use their own pinned TLS pairing, applicable signed head, and exact next sequence. A retained device receives only the applicable MLS commit. The original joining device can retrieve its matching Welcome while it is still an active member and the head is within the retained range. Requesters outside either the current or requested roster cannot fetch control. A device that misses the window must return with a fresh authorized identity. The archive carries no application message keys. [Control history decision](../decisions/0030-bounded-mls-control-history.md)
+
 ## Protected posts in the web inbox
 
 The inbox shows the fixed cover from sync. Opening a protected received post requires an explicit reader action. The inbox checks the local MLS status by event ID and attempts a read when the node reports the matching epoch ready. It displays pending roster or epoch recovery, a blocked head, an old epoch, and local unavailability.

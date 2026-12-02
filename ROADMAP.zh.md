@@ -94,7 +94,8 @@
 - Web 收件箱可按需通过本机节点打开收到的加密群帖。集成用例验证等待纪元补齐、成功打开与旧纪元不可用。 [收件箱行为](docs/specs/0004-group-chat-and-e2ee.zh.md#web-收件箱中的加密群帖)
 - 可选的自动初始化通过配对 HTTPS 传输 OpenMLS 初始消息，并等待离线受邀设备。用例验证 KeyPackage、Welcome 和重启后的投递。 [ADR 0025](docs/decisions/0025-automatic-mls-bootstrap.zh.md)
 - 可选的 Linux Secret Service 在系统密钥库保管命名的状态和读取密钥。独立 GNOME 密钥库用例验证读取、离线导出和锁定后的保护。 [ADR 0028](docs/decisions/0028-mls-secret-service-custody.zh.md)
-- 发布前定义本重入配置档之后的控制消息分发、历史保留和过时备份恢复。
+- 同一协调者支持多次移除和新设备加入，并保留此前八个控制纪元。真实节点用例在重启后补齐第二次替换并验证档案边界。 [ADR 0030](docs/decisions/0030-bounded-mls-control-history.zh.md)
+- 发布前通过获准的新设备验证过时加密备份的恢复流程。
 - 可选的配对密文信箱在无 MLS 状态的中继保存签名 OpenMLS 帖子。真实节点用例中断并重启中继，并验证作者离线时接收者仍能解密恢复的帖子。 [ADR 0029](docs/decisions/0029-mls-ciphertext-mailbox.zh.md)
 
 发布需要通过密钥生命周期、移除、离线恢复和 relay 密文测试。

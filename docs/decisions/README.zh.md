@@ -33,3 +33,4 @@
 - [0027 有界 Peer 交换](0027-bounded-peer-exchange.zh.md)
 - [0028 通过 Secret Service 保管 MLS 密钥](0028-mls-secret-service-custody.zh.md)
 - [0029 MLS 密文信箱](0029-mls-ciphertext-mailbox.zh.md)
+- [0030 有界 MLS 控制历史](0030-bounded-mls-control-history.zh.md)
