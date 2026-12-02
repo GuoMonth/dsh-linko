@@ -14,9 +14,17 @@
 
 通过显式配对和带外密钥核验建立 Peer 信任。端点变化不改变 Peer 身份。可选的 mDNS/DNS-SD 公布仅在本地链路提供端点和版本提示。Peer 信任仍由配对决定。
 
-跨网段可后续增加配置的 rendezvous 和有界 Peer 交换，不能绕过被阻断的 IP 路径。基线不包含 DHT、强制公共引导或全网洪泛。发现、任务查询扩展、状态同步分别设置预算。
+配置式 DNS rendezvous 为路由网段提供端点提示。有界 Peer 交换仍在计划中。投递需要获准的 IP 路径。发现、任务查询扩展、状态同步分别设置预算。
 
 IPv4 局域网原型通过选定 Peer 监听接口上的本地非回环地址启用。DNS-SD 发布 `_linko._tcp.local`，携带临时实例名、HTTPS 地址和端口、协议版本。回环接口 `GET /v1/discovery` 最多列出 64 条未经信任的提示，按端点去重。`mdns-sd` 库安排查询和公布，并按 DNS-SD 记录有效期管理过期。服务告别或过期时移除提示。发现辅助进程退出后，接口报告未运行并清空提示。发现服务只有读取提示的接口，Peer 目录继续由显式配对配置管理。 [ADR 0016](../decisions/0016-lan-discovery-hints.zh.md)
+
+## 配置式 DNS rendezvous
+
+将 `LINKO_RENDEZVOUS_DNS` 设为数字 IPv4 解析器地址与端口，将 `LINKO_RENDEZVOUS_DOMAIN` 设为操作者管理的完整域名。节点用 Rust 发现工具浏览 `_linko._tcp.<domain>`。解析器提供端点提示。投递仍需要显式配对与 IP 路径可达。
+
+每次浏览至多解析八个域内 PTR 实例，每个实例使用一个 SRV 目标、声明 `v=1` 的 TXT 和最多两个可用 IPv4 地址。目标也须位于域内。按 HTTPS 端点去重。每条提示按最早到期的相关 DNS 记录过期，上限为 120 秒。启动时随机延迟，随后每次尝试结束后间隔 30 至 35 秒刷新。每次浏览最多用时四秒。
+
+配置后，回环 `GET /v1/discovery` 增加 `rendezvous: {active, hints}`。其状态与组播发现独立。浏览失败时报告未激活，现有提示按原定期限过期。浏览成功时替换快照。提示收集不写入配对 Peer 目录。 [Rendezvous 决策](../decisions/0026-configured-dns-rendezvous.zh.md)
 
 ## 拉取契约
 

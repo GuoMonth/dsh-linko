@@ -21,7 +21,7 @@ export interface NodeServerOptions extends NodeStoreOptions {
   /** Enable the advisory local live channel. REST remains the recovery path. */
   websocket?: boolean;
   peerWss?: boolean;
-  discovery?: LanDiscovery | undefined;
+  discovery?: Pick<LanDiscovery, "snapshot"> | undefined;
   mls?: MlsRuntime | undefined;
 }
 
@@ -78,7 +78,7 @@ function mutationContentType(req: IncomingMessage): void {
   if (mediaType.trim().toLowerCase() !== "application/json") throw new StoreError("INVALID_CONTENT_TYPE", "mutations require application/json", 415);
 }
 
-async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore, allowedOrigins: readonly string[], peerOnly: boolean, liveHub?: LiveHub, discovery?: LanDiscovery, mls?: MlsRuntime): Promise<void> {
+async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore, allowedOrigins: readonly string[], peerOnly: boolean, liveHub?: LiveHub, discovery?: NodeServerOptions["discovery"], mls?: MlsRuntime): Promise<void> {
   if (peerOnly) {
     const path = req.url?.split("?", 1)[0];
     if (req.method !== "POST" || (path !== DIRECT_DELIVERY_PATH && path !== GROUP_DELIVERY_PATH

@@ -29,3 +29,4 @@
 - [0023 加密导出 MLS 状态](0023-encrypted-mls-state-export.zh.md)
 - [0024 自动补取 MLS 重入提交](0024-automatic-mls-rejoin.zh.md)
 - [0025 自动初始化 MLS 群](0025-automatic-mls-bootstrap.zh.md)
+- [0026 配置式 DNS rendezvous](0026-configured-dns-rendezvous.zh.md)

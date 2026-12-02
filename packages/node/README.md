@@ -106,6 +106,19 @@ Set `LINKO_DISCOVERY_INTERFACE` to a local non-loopback IPv4 address or the name
 
 `pnpm node:discovery-smoke` checks multicast hints on the selected interface of a dual-interface node, an empty peer directory, and graceful service withdrawal. The test uses three containers on two isolated Docker bridges. Install the matching Linux musl Rust target before running it. [Rust setup](../../CONTRIBUTING.md#rust-toolchain)
 
+## Configured DNS rendezvous
+
+To browse a managed zone with the same Rust discovery helper, set `LINKO_RENDEZVOUS_DNS=192.0.2.53:53` and `LINKO_RENDEZVOUS_DOMAIN=mesh.example.` using the address and fully qualified domain of your resolver. Publish records like these in that zone.
+
+```dns
+_linko._tcp.mesh.example.          60 IN PTR office._linko._tcp.mesh.example.
+office._linko._tcp.mesh.example.   60 IN SRV 0 0 8788 node.mesh.example.
+office._linko._tcp.mesh.example.   60 IN TXT "v=1"
+node.mesh.example.                 60 IN A   192.0.2.10
+```
+
+Read `GET /v1/discovery` on loopback to inspect the `rendezvous` snapshot. Its hints age out according to DNS lifetimes. Pair endpoints using the usual certificate and bearer configuration. [Rendezvous protocol](../../docs/specs/0003-lan-sync-and-transport.md#configured-dns-rendezvous)
+
 ## Restartable MLS experiment
 
 Run `pnpm node:mls-smoke` on Linux or macOS with Rust, a C compiler for bundled SQLite, and OpenSSL for test certificates. It launches three paired nodes on loopback with separate temporary databases and exercises bootstrap and a signed removal. Use `pnpm node:mls:build` to build the helper independently.
