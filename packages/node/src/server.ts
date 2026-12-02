@@ -225,6 +225,7 @@ function startDeliveryWorker(store: NodeStore, liveEnabled: boolean): () => void
   const tick = () => {
     if (shutdown.signal.aborted || store.isClosed) return;
     try {
+      store.admitGroupOutboxBatch();
       while (inFlight < MAX_IN_FLIGHT_DELIVERIES) {
         const pending = store.nextOutbox();
         if (!pending) return;

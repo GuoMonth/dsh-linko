@@ -23,3 +23,4 @@
 - [0017 可重启 MLS 实验](0017-restartable-mls-experiment.zh.md)
 - [0018 自动补取 MLS 移除提交](0018-automatic-mls-removal-catchup.zh.md)
 - [0019 可重试 MLS 读取](0019-retryable-mls-reads.zh.md)
+- [0020 有界群 outbox 入队](0020-bounded-group-outbox-admission.zh.md)

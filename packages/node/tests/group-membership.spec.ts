@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +26,7 @@ const profile: GroupProfile = {
 const commits = [
   { kind: "add", principalId: "person:a", deviceId: "device-a" },
   { kind: "add", principalId: "person:b", deviceId: "device-b" },
-] satisfies MembershipOperation[];
+] as const satisfies readonly MembershipOperation[];
 const stores = new Set<NodeStore>();
 const directories = new Set<string>();
 const now = "2026-12-01T00:00:00Z";
@@ -129,7 +130,7 @@ test("rejects narrower audiences and expired requests before they create an even
   expect(node.outbox()).toEqual([]);
 });
 
-test("commits one post and rejects partial fan-out when a pairing or budget is missing", () => {
+test("requires complete pairing and gives excess recipients durable admission slots", () => {
   const roster = commit(1, null, [...commits, { kind: "add", principalId: "person:c", deviceId: "device-c" }]);
   const peerB = pairing("device-b");
   const peerC = pairing("device-c");
@@ -146,17 +147,76 @@ test("commits one post and rejects partial fan-out when a pairing or budget is m
   for (let position = 0; position < 63; position++) {
     node.sendGroup(message(), groupId, "test", "post-" + position);
   }
-  const inboxBefore = node.inbox().map(({ eventId }) => eventId);
-  expect(() => node.sendGroup(message(), groupId, "test", "overflow")).toThrowError(expect.objectContaining({ code: "GROUP_QUEUE_FULL" }));
-  expect(node.inbox().map(({ eventId }) => eventId)).toEqual(inboxBefore);
+  const accepted = node.sendGroup(message(), groupId, "test", "overflow");
+  expect(node.outboxForEvent(accepted.eventId).filter(({ admissionPending }) => admissionPending)).toHaveLength(1);
   const previous = node.sendGroup(message(), groupId, "test", "post-62");
   expect(previous.duplicate).toBe(true);
   const direct = { eventId: first.eventId, peerId: peerB.peerId };
   node.markSending(direct);
   node.markOutboxResult(direct, true);
-  const accepted = node.sendGroup(message(), groupId, "test", "overflow");
-  expect(accepted.duplicate).toBe(false);
+  node.admitGroupOutboxBatch();
+  expect(node.sendGroup(message(), groupId, "test", "overflow")).toMatchObject({ eventId: accepted.eventId, duplicate: true });
+  expect(node.outboxForEvent(accepted.eventId).filter(({ admissionPending }) => admissionPending)).toHaveLength(0);
   expect(node.outboxForEvent(accepted.eventId).map(({ peerId }) => peerId)).toEqual(["device-b", "device-c"]);
+});
+
+test("bounds admission for two 500-member plans and recovers without replacing identities or skipping revocation", () => {
+  const directory = mkdtempSync(join(tmpdir(), "linko-outbox-plan-"));
+  directories.add(directory);
+  const remote = Array.from({ length: 499 }, (_, index) => {
+    const id = String(index).padStart(3, "0");
+    return { deviceId: "device-peer-" + id, principalId: "person:peer-" + id, key: generateKeyPairSync("ed25519").publicKey };
+  });
+  const deviceKeys = new Map([["device-a", a.publicKey]]);
+  for (const { deviceId, key } of remote) deviceKeys.set(deviceId, key);
+  const options = {
+    dbPath: join(directory, "node.sqlite"),
+    groupProfiles: [{ ...profile, deviceKeys }],
+    peers: remote.map(({ deviceId }) => pairing(deviceId)),
+    groupSigningKey: a.privateKey,
+  };
+  const operations = [commits[0], ...remote.map(({ deviceId, principalId }) => ({ kind: "add", deviceId, principalId } as const))];
+  const initial = commit(1, null, operations.slice(0, 250));
+  const full = commit(2, initial.commitHash, operations.slice(250));
+  const input = message({ policy: { fanoutLimit: 499 } });
+  let node = start("device-a", options);
+  node.groups.import(initial);
+  expect(node.groups.import(full)).toMatchObject({ sequence: 2, kind: "applied" });
+  const first = node.sendGroup(input, groupId, "test", "first-plan");
+  const second = node.sendGroup(input, groupId, "test", "second-plan");
+  const firstJobs = node.outboxForEvent(first.eventId);
+  const secondJobs = node.outboxForEvent(second.eventId);
+  expect(firstJobs).toHaveLength(499);
+  expect(firstJobs.filter(({ admissionPending }) => admissionPending)).toHaveLength(371);
+  expect(secondJobs).toHaveLength(499);
+  expect(secondJobs.every(({ admissionPending }) => admissionPending)).toBe(true);
+  expect(() => node.sendGroup(input, groupId, "test", "overflow")).toThrowError(expect.objectContaining({ code: "GROUP_QUEUE_FULL" }));
+  expect(node.inbox().map(({ eventId }) => eventId)).toEqual([second.eventId, first.eventId]);
+  for (const job of firstJobs.slice(0, 40)) {
+    node.markSending(job);
+    node.markOutboxResult(job, true);
+  }
+  node.admitGroupOutboxBatch();
+  const planned = node.outboxForEvent(first.eventId);
+  expect(planned.filter(({ admissionPending }) => admissionPending)).toHaveLength(339);
+  expect(node.outboxForEvent(second.eventId)).toEqual(secondJobs);
+  node.close();
+
+  node = start("device-a", options);
+  expect(node.outboxForEvent(first.eventId)).toEqual(planned);
+  expect(node.sendGroup(input, groupId, "test", "first-plan")).toMatchObject({ eventId: first.eventId, duplicate: true });
+  expect(node.outboxStatus(first.eventId)).toBe("queued");
+  const revoked = remote[0];
+  assert(revoked);
+  node.groups.import(commit(3, full.commitHash, [{ kind: "remove", deviceId: revoked.deviceId, principalId: revoked.principalId }]));
+  node.admitGroupOutboxBatch();
+  const next = node.nextOutbox();
+  assert(next);
+  expect(next.item.eventId).toBe(first.eventId);
+  expect(() => node.requireOutboundDelivery(next.envelope, next.item.peerId)).toThrowError(expect.objectContaining({ code: "GROUP_HEAD_MISMATCH" }));
+  node.markOutboxResult(next.item, false, "GROUP_HEAD_MISMATCH", true);
+  expect(node.outboxForEvent(first.eventId).find(({ peerId }) => peerId === next.item.peerId)).toMatchObject({ status: "rejected", attempts: 0 });
+  expect(node.outboxForEvent(first.eventId).filter(({ status }) => status === "confirmed")).toHaveLength(40);
 });
 
 test("migrates legacy delivery rows and retries only interrupted jobs", () => {

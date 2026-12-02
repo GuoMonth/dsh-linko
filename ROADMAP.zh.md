@@ -69,16 +69,16 @@
 - `pnpm node:group-pair-smoke` 已在主分支的 Node.js 24.22.3 验证线通过。测试覆盖双向投递、HTTPS 回退、断网与进程暂停后的恢复，以及收件节点持久提交后崩溃。重试后 REST 追赶只返回一条入箱消息。发送节点观察到成员移除后停止待投递任务。 [主分支 CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46600781375)
 - `pnpm node:group-fanout-smoke` 验证一个收件方暂停时，在线端仍能确认。发送节点重启后，已确认的任务保持完成，未确认的任务按原事件 ID 追赶并只入箱一次。
 - `pnpm node:group-catchup-smoke` 选用一个显式配对节点作为签名成员提交来源。三个容器从空名单启动，验证断线后补齐提交，并在重启后使用恢复的成员版本投递。来源拒绝已移除设备的历史补取请求，即使该设备仍持有有效配对凭据。其余成员仍可补齐提交并接收新群帖。 [ADR 0015](docs/decisions/0015-signed-membership-catchup.zh.md)
+- 持久 outbox 分批接纳群投递任务。`pnpm node:group-scale-smoke` 通过回环 HTTPS 验证 2、50、200、500 个主体，并在 200 主体用例中重启发送端。 [入队决策](docs/decisions/0020-bounded-group-outbox-admission.zh.md) · [测量结果](packages/node/README.zh.md#回环容量证据)
 
 ### 下一步
 
 - 任何可选的共享回执都应限定覆盖范围与数量，并通过单播发送。
-- 在测量最大规模前，为超出节点待投递任务预算的成员名单设计有界分批投递。
 
 ### 剩余发布验收
 
 - 完成阶段 2 的防火墙拦截、Wi-Fi 客户端隔离、实体设备休眠与恢复验证。
-- 按实际设备数测量 2、50、200、500 个主体的投递。记录 p95 延迟、字节数、连接数、队列深度、回执放大和恢复时间。纳入上限处并发加入、签发者丢失、冲突隔离和重连的故障轨迹。 [群聊规格](docs/specs/0004-group-chat-and-e2ee.zh.md#发布前证据)
+- 按实际设备数复测各档容量。记录 p95 延迟、字节数、连接数、队列深度、回执放大和恢复时间。纳入上限处并发加入、签发者丢失、冲突隔离和重连的故障轨迹。 [群聊规格](docs/specs/0004-group-chat-and-e2ee.zh.md#发布前证据)
 
 ## 阶段 4b——消息层 E2EE
 

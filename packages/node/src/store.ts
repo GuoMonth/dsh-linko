@@ -15,6 +15,8 @@ const MAX_BATCH = 100;
 const MAX_STRING = 4096;
 const MAX_OUTBOX_ATTEMPTS = 8;
 const MAX_PENDING_GROUP_OUTBOX = 128;
+const MAX_DEFERRED_GROUP_OUTBOX = 1000;
+const GROUP_OUTBOX_BATCH = 32;
 const DEFAULT_GROUP_FANOUT = 2;
 const OUTBOX_STATUS_PRIORITY = ["sending", "retry_wait", "queued", "rejected", "abandoned", "confirmed"] as const satisfies readonly OutboxItem["status"][];
 const OUTBOX_COLUMNS = `(
@@ -169,10 +171,12 @@ function requireOutboundBudget(envelope: Envelope, recipientCount = 1): void {
 }
 
 function outboxItem(row: SqlRow): OutboxItem {
+  const deferred = row.status === "deferred";
   return {
     eventId: String(row.event_id),
     peerId: String(row.peer_id),
-    status: String(row.status) as OutboxItem["status"],
+    status: deferred ? "queued" : String(row.status) as OutboxItem["status"],
+    ...(deferred ? { admissionPending: true } : {}),
     attempts: Number(row.attempts),
     nextAttemptAt: row.next_attempt_at === null ? null : String(row.next_attempt_at),
     ...(row.last_error ? { lastError: String(row.last_error) } : {}),
@@ -276,6 +280,9 @@ export class NodeStore {
         CREATE INDEX IF NOT EXISTS outbox_pending_created ON outbox(created_at)
           WHERE status IN ('queued', 'retry_wait');
         CREATE INDEX IF NOT EXISTS outbox_sending_peer ON outbox(peer_id) WHERE status = 'sending';
+        CREATE INDEX IF NOT EXISTS outbox_active_budget ON outbox(status)
+          WHERE status IN ('queued', 'retry_wait', 'sending');
+        CREATE INDEX IF NOT EXISTS outbox_deferred ON outbox(status) WHERE status = 'deferred';
       `);
       // A process can exit after handing bytes to the transport. Retry only the interrupted jobs.
       const timestamp = now();
@@ -405,12 +412,13 @@ export class NodeStore {
     return this.insert(value, attemptId, commandId, clientId);
   }
 
-  private enqueue(eventId: string, peerIds: readonly string[]): void {
+  private enqueue(eventId: string, peerIds: readonly string[], readyCount = peerIds.length): void {
     const timestamp = now();
-    const insert = this.db.prepare("INSERT OR IGNORE INTO outbox(event_id, peer_id, status, attempts, next_attempt_at, created_at, updated_at) VALUES (?, ?, 'queued', 0, ?, ?, ?)");
+    const insert = this.db.prepare("INSERT OR IGNORE INTO outbox(event_id, peer_id, status, attempts, next_attempt_at, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?, ?)");
     let inserted = 0;
-    for (const peerId of peerIds) {
-      inserted += Number(insert.run(eventId, peerId, timestamp, timestamp, timestamp).changes);
+    for (const [index, peerId] of peerIds.entries()) {
+      const ready = index < readyCount;
+      inserted += Number(insert.run(eventId, peerId, ready ? "queued" : "deferred", ready ? timestamp : null, timestamp, timestamp).changes);
     }
     if (inserted > 0) this.addChange(eventId, "outbox_queued");
   }
@@ -488,14 +496,19 @@ export class NodeStore {
       }
       const existing = new Set(this.db.prepare("SELECT peer_id FROM outbox WHERE event_id = ?").all(envelope.id).map((row) => row.peer_id));
       const additions = peerIds.filter((peerId) => !existing.has(peerId));
+      let readyCount = 0;
       if (additions.length > 0) {
-        const pending = this.db.prepare("SELECT COUNT(*) AS count FROM outbox WHERE status IN ('queued', 'retry_wait', 'sending')").get();
-        if (Number(pending?.count) + additions.length > MAX_PENDING_GROUP_OUTBOX) {
-          throw new StoreError("GROUP_QUEUE_FULL", "group recipients exceed the node's pending delivery budget", 429);
+        const deferred = Number(this.db.prepare("SELECT COUNT(*) AS count FROM outbox WHERE status = 'deferred'").get()?.count);
+        if (deferred === 0) {
+          const active = Number(this.db.prepare("SELECT COUNT(*) AS count FROM outbox WHERE status IN ('queued', 'retry_wait', 'sending')").get()?.count);
+          readyCount = Math.min(additions.length, Math.max(0, MAX_PENDING_GROUP_OUTBOX - active));
+        }
+        if (deferred + additions.length - readyCount > MAX_DEFERRED_GROUP_OUTBOX) {
+          throw new StoreError("GROUP_QUEUE_FULL", "group recipients exceed the node's deferred delivery budget", 429);
         }
       }
       const result = this.insertEnvelopeTx(envelope, undefined, commandId, clientId, undefined, false, hash);
-      this.enqueue(result.eventId, additions);
+      this.enqueue(result.eventId, additions, readyCount);
       const delivery = this.outboxStatus(result.eventId) === "confirmed" ? "confirmed" : "queued";
       this.commit();
       return { eventId: result.eventId, item: this.getItem(result.eventId), delivery, duplicate: result.duplicate };
@@ -582,7 +595,7 @@ export class NodeStore {
   }
   outboxStatus(eventId: string): OutboxItem["status"] | null {
     const rows = this.db.prepare("SELECT status FROM outbox WHERE event_id = ?").all(eventId);
-    const statuses = new Set(rows.map((row) => row.status));
+    const statuses = new Set(rows.map((row) => row.status === "deferred" ? "queued" : row.status));
     return OUTBOX_STATUS_PRIORITY.find((status) => statuses.has(status)) ?? null;
   }
 
@@ -599,6 +612,18 @@ export class NodeStore {
       SELECT event_id, peer_id, status, attempts, next_attempt_at, last_error
       FROM outbox WHERE event_id = ? ORDER BY peer_id
     `).all(stringValue(eventId, "eventId")).map(outboxItem);
+  }
+
+  admitGroupOutboxBatch(): void {
+    if (!this.db.prepare("SELECT 1 FROM outbox WHERE status = 'deferred' LIMIT 1").get()) return;
+    const timestamp = now();
+    this.db.prepare(`
+      UPDATE outbox SET status = 'queued', next_attempt_at = ?, updated_at = ?
+      WHERE rowid IN (
+        SELECT rowid FROM outbox WHERE status = 'deferred' ORDER BY rowid
+        LIMIT (SELECT MIN(?, MAX(0, ? - COUNT(*))) FROM outbox WHERE status IN ('queued', 'retry_wait', 'sending'))
+      )
+    `).run(timestamp, timestamp, GROUP_OUTBOX_BATCH, MAX_PENDING_GROUP_OUTBOX);
   }
 
   nextOutbox(): PendingOutbox | null {
