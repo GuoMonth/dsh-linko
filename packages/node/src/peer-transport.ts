@@ -12,10 +12,11 @@ export const PEER_MESSAGE_BYTES = 1024 * 1024;
 export const DIRECT_DELIVERY_PATH = "/v1/peer/events";
 export const GROUP_DELIVERY_PATH = "/v1/peer/group-posts";
 export const GROUP_COMMITS_PATH = "/v1/peer/group-commits";
+export const MLS_BOOTSTRAP_PATH = "/v1/peer/mls-bootstrap";
 export const MLS_REMOVAL_PATH = "/v1/peer/mls-removal";
 export const MLS_REJOIN_PATH = "/v1/peer/mls-rejoin";
 type PeerJsonPath = typeof DIRECT_DELIVERY_PATH | typeof GROUP_DELIVERY_PATH | typeof GROUP_COMMITS_PATH
-  | typeof MLS_REMOVAL_PATH | typeof MLS_REJOIN_PATH;
+  | typeof MLS_BOOTSTRAP_PATH | typeof MLS_REMOVAL_PATH | typeof MLS_REJOIN_PATH;
 const TLS_TIMEOUT_MS = 2500;
 const HTTPS_TIMEOUT_MS = 4000;
 

@@ -3,10 +3,10 @@ import type { KeyObject } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { policyRecord } from "./agent-policy.js";
-import type { MlsRejoin, MlsRemoval } from "./group-membership.js";
+import type { MlsBootstrap, MlsRejoin, MlsRemoval } from "./group-membership.js";
 import { MLS_CONTROL_BYTES, MLS_ENVELOPE_FORMAT, mlsCiphertext, mlsEnvelope } from "./mls-envelope.js";
 import { readMlsKeyFile } from "./mls-key-file.js";
-import { MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./peer-transport.js";
+import { MLS_BOOTSTRAP_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./peer-transport.js";
 import { StoreError } from "./store-error.js";
 import type { NodeStore } from "./store.js";
 
@@ -89,13 +89,17 @@ export class MlsRuntime {
   }
 
   async catchUp(store: NodeStore, groupId: string, settledHead: string | null, signal: AbortSignal): Promise<string | null> {
+    const bootstrap = store.groups.mlsBootstrap(groupId, store.nodeId);
     const removal = store.groups.mlsRemoval(groupId, store.nodeId);
     const rejoin = store.groups.mlsRejoin(groupId, store.nodeId);
-    const current = rejoin ?? removal;
+    const current = rejoin ?? removal ?? bootstrap;
     if (!current || current.headHash === settledHead || signal.aborted) return settledHead;
     const { result } = await this.operate(store, groupId, current.headHash, { operation: "status" });
     if (result.sequence === current.sequence && result.headHash === current.headHash) return current.headHash;
     if (signal.aborted) return null;
+    if (bootstrap && result.sequence === 0 && result.headHash === null) {
+      return this.applyBootstrap(store, bootstrap, signal);
+    }
     if (removal && result.sequence === removal.sequence - 1 && result.headHash === removal.parentHash) {
       await this.applyRemoval(store, removal, signal);
       return rejoin || signal.aborted ? null : removal.headHash;
@@ -109,6 +113,44 @@ export class MlsRuntime {
       }
     }
     return null;
+  }
+
+  private async applyBootstrap(store: NodeStore, bootstrap: MlsBootstrap, signal: AbortSignal): Promise<string | null> {
+    const { groupId, sequence, headHash, coordinator, invitees } = bootstrap;
+    const scope = { groupId, sequence, headHash };
+    const pull = async (peerId: string, field: "keyPackage" | "welcome") => {
+      const reply = policyRecord(await postPairedJson(store.peer(peerId), MLS_BOOTSTRAP_PATH, scope, signal, MLS_CONTROL_BYTES));
+      if (reply?.groupId !== groupId || reply.sequence !== sequence || reply.headHash !== headHash || !mlsCiphertext(reply[field])
+        || Object.hasOwn(reply, field === "welcome" ? "keyPackage" : "welcome")) {
+        throw new StoreError("MLS_BOOTSTRAP_INVALID", "peer MLS bootstrap did not match the signed head and device role", 409);
+      }
+      return reply[field];
+    };
+    if (coordinator === store.nodeId) {
+      const packages: string[] = [];
+      for (const deviceId of invitees) {
+        if (signal.aborted) return null;
+        packages.push(await pull(deviceId, "keyPackage"));
+      }
+      if (signal.aborted) return null;
+      await this.operate(store, groupId, headHash, { operation: "create", packages });
+    } else {
+      const welcome = await pull(coordinator, "welcome");
+      if (signal.aborted) return null;
+      await this.operate(store, groupId, headHash, { operation: "join", welcome });
+    }
+    return headHash;
+  }
+
+  async serveBootstrap(store: NodeStore, input: unknown, peerId: string): Promise<Record<string, unknown>> {
+    const { groupId, headHash, sequence, coordinator } = store.groups.authorizeMlsBootstrap(input, store.nodeId, peerId);
+    const isCoordinator = coordinator === store.nodeId;
+    const operation = isCoordinator ? "export_bootstrap" : "key_package";
+    const field = isCoordinator ? "welcome" : "keyPackage";
+    const { result } = await this.operate(store, groupId, headHash, { operation });
+    store.groups.authorizeMlsBootstrap(input, store.nodeId, peerId);
+    if (!mlsCiphertext(result[field])) throw new StoreError("MLS_HELPER_FAILED", "MLS returned an invalid bootstrap artifact", 503);
+    return { groupId, sequence, headHash, [field]: result[field] };
   }
 
   private async applyRemoval(store: NodeStore, removal: MlsRemoval, signal: AbortSignal) {

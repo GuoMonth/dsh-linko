@@ -10,13 +10,14 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
-import { GROUP_COMMITS_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
+import { GROUP_COMMITS_PATH, MLS_BOOTSTRAP_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
 import { fetchEnvelopes, openProtectedPost } from "../web/dist/api.js";
 
 const working = mkdtempSync(join(tmpdir(), "linko-mls-smoke-"));
 const helper = join(import.meta.dirname, "../../native/mls/target/debug/linko-mls");
 const automatic = !process.argv.includes("--manual");
 const automaticRejoin = process.argv.includes("--auto-rejoin");
+const automaticBootstrap = process.argv.includes("--auto-bootstrap");
 const groupId = "group:protected-fixture";
 const signer = { principalId: "person:authority", deviceId: "device-authority" };
 const authority = generateKeyPairSync("ed25519");
@@ -57,6 +58,7 @@ function prepare(device) {
     authority: { ...signer, publicKey: publicPem(authority) },
     deviceKeys: Object.fromEntries(devices.map((member) => [member.id, publicPem(member.keys)])),
     mlsCoordinatorDeviceId: a.id,
+    mlsBootstrapCatchup: automaticBootstrap,
     mlsRemovalCatchup: automatic,
     mlsRejoinCatchup: automaticRejoin,
     ...(device === a ? {} : { membershipSourcePeerId: a.id }),
@@ -137,6 +139,10 @@ function membership(sequence, parentHash, operations) {
     signature: sign(null, bytes, authority.privateKey).toString("base64url") };
 }
 
+function initialRoster() {
+  return membership(1, null, initialDevices.map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id })));
+}
+
 async function control(device, operation, head, input = {}, status = 200) {
   return request(device, "/v1/groups/mls", { groupId, headHash: head.commitHash, operation, ...input }, status);
 }
@@ -166,6 +172,10 @@ async function observeReady(device, head) {
 
 function pullRemoval(device, coordinator, head) {
   return pairedJson(device, coordinator, MLS_REMOVAL_PATH, { groupId, headHash: head.commitHash, sequence: head.sequence });
+}
+
+function pullBootstrap(device, source, head) {
+  return pairedJson(device, source, MLS_BOOTSTRAP_PATH, { groupId, headHash: head.commitHash, sequence: head.sequence });
 }
 
 function pullRejoin(device, coordinator, head, keyPackage) {
@@ -473,24 +483,57 @@ async function verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, old
   console.log("A retained device caught up across removal and rejoin after restarting, and the fresh device joined through its scoped Welcome");
 }
 
-try {
-  for (const device of devices) prepare(device);
-  const ports = await reservedPorts();
-  const secrets = new Map();
-  for (const [index, device] of devices.entries()) device.peerPort = ports[index];
-  for (const device of devices) {
-    const peers = devices.filter((peer) => peer !== device).map((peer) => {
-      const pair = [device.id, peer.id].sort().join(":");
-      if (!secrets.has(pair)) secrets.set(pair, randomBytes(32).toString("hex"));
-      return { peerId: peer.id, label: peer.id, endpoint: "https://127.0.0.1:" + peer.peerPort,
-        certSha256: peer.pin, bearerSecret: secrets.get(pair) };
-    });
-    ownFile(join(device.directory, "peers.json"), JSON.stringify({ peers }));
+async function verifyAutomaticBootstrap() {
+  await Promise.all([a, b].map(start));
+  const bootstrap = initialRoster();
+  await request(a, "/v1/groups/membership", bootstrap);
+  await observeHead(b, bootstrap);
+  const publishedPackage = await until("initial KeyPackage is available", () => pullBootstrap(a, b, bootstrap));
+  assert.deepEqual(Object.keys(publishedPackage).sort(), ["groupId", "headHash", "keyPackage", "sequence"]);
+  assert.equal(publishedPackage.headHash, bootstrap.commitHash);
+  assert.equal(publishedPackage.sequence, 1);
+  assert.deepEqual(native(a, bootstrap, initialDevices, { operation: "status" }),
+    { result: { sequence: 0, headHash: null } });
+  await assert.rejects(pullBootstrap(b, a, bootstrap), { message: "peer returned 409" });
+  await assert.rejects(pullBootstrap(fresh, a, bootstrap), { message: "peer returned 404" });
+
+  await stop(b, "SIGKILL");
+  await stop(a, "SIGKILL");
+  await start(a);
+  await start(b);
+  assert.deepEqual(await until("initial KeyPackage survived restart", () => pullBootstrap(a, b, bootstrap)), publishedPackage);
+  await start(c);
+  await Promise.all(initialDevices.map((device) => observeReady(device, bootstrap)));
+  await assert.rejects(pullBootstrap(b, c, bootstrap), { message: "peer returned 404" });
+  await assert.rejects(pullBootstrap(b, a, { ...bootstrap, commitHash: "sha256:" + "a".repeat(64) }),
+    { message: "peer returned 409" });
+  const welcome = await until("initial Welcome is available", () => pullBootstrap(b, a, bootstrap));
+  assert.deepEqual(Object.keys(welcome).sort(), ["groupId", "headHash", "sequence", "welcome"]);
+  assert.equal(welcome.headHash, bootstrap.commitHash);
+  assert.equal(welcome.sequence, 1);
+  await stop(a, "SIGKILL");
+  await start(a);
+  assert.deepEqual(await until("initial Welcome survived restart", () => pullBootstrap(b, a, bootstrap)), welcome);
+
+  const content = { text: "delivered after automatic MLS bootstrap" };
+  const { envelope } = await control(a, "encrypt", bootstrap, { content });
+  const sent = await deliver(a, envelope, "after-automatic-bootstrap");
+  await confirmed(sent.eventId, [b.id, c.id]);
+  for (const device of [b, c]) {
+    assert.deepEqual(await control(device, "open", bootstrap, { eventId: sent.eventId }), { content });
   }
+  const removal = membership(2, bootstrap.commitHash, [{ kind: "remove", principalId: c.principal, deviceId: c.id }]);
+  await request(a, "/v1/groups/membership", removal);
+  await assert.rejects(pullBootstrap(b, a, bootstrap), { message: "peer returned 409" });
+  await assert.rejects(pullBootstrap(c, a, bootstrap), { message: "peer returned 404" });
+  console.log("Initial KeyPackages and Welcome survived restart, and three paired devices bootstrapped without manual MLS control");
+}
+
+async function verifyProtectedGroup() {
   await Promise.all(initialDevices.map(start));
   assert.equal((await mlsStatus(b)).state, "waiting_roster");
 
-  const bootstrap = membership(1, null, initialDevices.map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id })));
+  const bootstrap = initialRoster();
   await request(a, "/v1/groups/membership", bootstrap);
   await Promise.all([b, c].map((device) => observeHead(device, bootstrap)));
   assert.equal((await mlsStatus(b)).state, "waiting_mls");
@@ -629,6 +672,24 @@ try {
   console.log("Three paired nodes kept cover, body, and surface ciphertext in the durable event and outbox records");
   console.log("OpenMLS recovered after node crashes, applied a missed epoch, and denied stale drafts, replay, and removed-device decryption");
   if (automatic && !automaticRejoin) console.log("The retained node automatically recovered the published removal after both restarts and removed peers could not pull it");
+}
+
+try {
+  for (const device of devices) prepare(device);
+  const ports = await reservedPorts();
+  const secrets = new Map();
+  for (const [index, device] of devices.entries()) device.peerPort = ports[index];
+  for (const device of devices) {
+    const peers = devices.filter((peer) => peer !== device).map((peer) => {
+      const pair = [device.id, peer.id].sort().join(":");
+      if (!secrets.has(pair)) secrets.set(pair, randomBytes(32).toString("hex"));
+      return { peerId: peer.id, label: peer.id, endpoint: "https://127.0.0.1:" + peer.peerPort,
+        certSha256: peer.pin, bearerSecret: secrets.get(pair) };
+    });
+    ownFile(join(device.directory, "peers.json"), JSON.stringify({ peers }));
+  }
+  if (automaticBootstrap) await verifyAutomaticBootstrap();
+  else await verifyProtectedGroup();
 } catch (error) {
   for (const device of devices) if (device.logs) console.error(device.id, device.logs);
   throw error;

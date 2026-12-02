@@ -9,7 +9,7 @@ import { startMembershipCatchup } from "./membership-catchup.js";
 import type { MlsRuntime } from "./mls-runtime.js";
 import { attachPeerLive, PeerLiveSender } from "./peer-live.js";
 import { MLS_CONTROL_BYTES } from "./mls-envelope.js";
-import { authenticatePeer, createPeerDelivery, deliverOverHttps, DIRECT_DELIVERY_PATH, GROUP_COMMITS_PATH, GROUP_DELIVERY_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, peerReceiptDelayMs, readJsonBody as readBody, record } from "./peer-transport.js";
+import { authenticatePeer, createPeerDelivery, deliverOverHttps, DIRECT_DELIVERY_PATH, GROUP_COMMITS_PATH, GROUP_DELIVERY_PATH, MLS_BOOTSTRAP_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, peerReceiptDelayMs, readJsonBody as readBody, record } from "./peer-transport.js";
 
 export { isPeerCertificateValid } from "./peer-transport.js";
 
@@ -82,7 +82,7 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
   if (peerOnly) {
     const path = req.url?.split("?", 1)[0];
     if (req.method !== "POST" || (path !== DIRECT_DELIVERY_PATH && path !== GROUP_DELIVERY_PATH
-      && path !== GROUP_COMMITS_PATH && path !== MLS_REMOVAL_PATH && path !== MLS_REJOIN_PATH)) {
+      && path !== GROUP_COMMITS_PATH && path !== MLS_BOOTSTRAP_PATH && path !== MLS_REMOVAL_PATH && path !== MLS_REJOIN_PATH)) {
       json(res, 404, { error: { code: "NOT_FOUND", message: "peer route not found" } }); return;
     }
     mutationContentType(req);
@@ -90,6 +90,12 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
     if (path === GROUP_COMMITS_PATH) {
       const cursor = await readBody(req, 4096);
       json(res, 200, store.groups.serveCommits(cursor, store.nodeId, peer.peerId));
+      return;
+    }
+    if (path === MLS_BOOTSTRAP_PATH) {
+      if (!mls) throw new StoreError("GROUP_NOT_AVAILABLE", "MLS bootstrap is unavailable to this peer", 404);
+      const scope = await readBody(req, 4096);
+      json(res, 200, await mls.serveBootstrap(store, scope, peer.peerId));
       return;
     }
     if (path === MLS_REMOVAL_PATH) {

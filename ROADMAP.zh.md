@@ -92,7 +92,8 @@
 - SQLCipher 可将明文和加密状态导出为经过验证的加密副本。用例将已停止的收发节点切换到副本，验证读取缓存和后续投递。 [ADR 0023](docs/decisions/0023-encrypted-mls-state-export.zh.md)
 - 可选的自动 MLS 重入仅向新设备提供其 Welcome。连续错过移除和重入的存续设备可以在重启后依序补齐两条控制提交。 [ADR 0024](docs/decisions/0024-automatic-mls-rejoin.zh.md)
 - Web 收件箱可按需通过本机节点打开收到的加密群帖。集成用例验证等待纪元补齐、成功打开与旧纪元不可用。 [收件箱行为](docs/specs/0004-group-chat-and-e2ee.zh.md#web-收件箱中的加密群帖)
-- 发布前定义自动初始化、本重入配置档之后的控制消息分发、历史保留、过时备份恢复和密钥保管。
+- 可选的自动初始化通过配对 HTTPS 传输 OpenMLS 初始消息，并等待离线受邀设备。用例验证 KeyPackage、Welcome 和重启后的投递。 [ADR 0025](docs/decisions/0025-automatic-mls-bootstrap.zh.md)
+- 发布前定义本重入配置档之后的控制消息分发、历史保留、过时备份恢复和密钥保管。
 - 验证 relay 只存储密文，并验证 relay 不可用时的客户端恢复。
 
 发布需要通过密钥生命周期、移除、离线恢复和 relay 密文测试。
