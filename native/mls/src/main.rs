@@ -103,6 +103,7 @@ enum Command {
         commit: String,
     },
     Status,
+    ExportBootstrap,
     ExportRemoval,
     ExportAddition,
     Encrypt {
@@ -597,28 +598,33 @@ impl Request {
         serde_json::from_str(&epoch.output).map_err(|_| "storage_failed")
     }
 
-    fn export_addition(&self, provider: &Provider) -> Result<Value> {
+    fn export_current_control(&self, provider: &Provider) -> Result<Value> {
         if self.device_id != self.coordinator {
             return Err("coordinator_required");
         }
-        let epoch = self.epoch(provider.db)?.ok_or("addition_unavailable")?;
-        if epoch.sequence != self.sequence
-            || epoch.head_hash != self.head_hash
-            || !matches!(
-                serde_json::from_str::<Command>(&epoch.input),
-                Ok(Command::Add { .. })
-            )
-        {
-            return Err("addition_unavailable");
+        let bootstrap = matches!(self.command, Command::ExportBootstrap);
+        let unavailable = if bootstrap {
+            "bootstrap_unavailable"
+        } else {
+            "addition_unavailable"
+        };
+        let epoch = self.epoch(provider.db)?.ok_or(unavailable)?;
+        if epoch.sequence != self.sequence || epoch.head_hash != self.head_hash {
+            return Err(unavailable);
         }
+        let field = match (bootstrap, serde_json::from_str::<Command>(&epoch.input)) {
+            (true, Ok(Command::Create { .. })) => "welcome",
+            (false, Ok(Command::Add { .. })) => "commit",
+            _ => return Err(unavailable),
+        };
         let group = self.load(provider)?;
         if group.epoch().as_u64() != epoch.sequence {
             return Err("epoch_mismatch");
         }
         self.check_roster(group.members())?;
         let output: Value = serde_json::from_str(&epoch.output).map_err(|_| "storage_failed")?;
-        let commit = output["commit"].as_str().ok_or("storage_failed")?;
-        Ok(json!({ "commit": commit }))
+        let artifact = output[field].as_str().ok_or("storage_failed")?;
+        Ok(json!({ (field): artifact }))
     }
 
     fn execute(&self, provider: &Provider) -> Result<Value> {
@@ -658,8 +664,10 @@ impl Request {
                 self.advance(provider, &signer)
             }
             Command::Status => self.status(provider),
+            Command::ExportBootstrap | Command::ExportAddition => {
+                self.export_current_control(provider)
+            }
             Command::ExportRemoval => self.export_removal(provider),
-            Command::ExportAddition => self.export_addition(provider),
             Command::Encrypt { .. } | Command::Open { .. } => self.message(provider, &signer),
         }
     }

@@ -64,6 +64,12 @@ A new group can set `mlsCoordinatorDeviceId` for two or three active devices. Th
 
 The group delivery route accepts the encrypted envelope returned by the admin API. The fixed cover and signed routing fields remain visible. Store the encrypted envelope in the existing event and outbox records. Refuse a protected post with a plaintext cover or body, a mismatched signed head, or a legacy unprotected envelope. A recipient with the signed roster and a missing MLS commit can durably receive the ciphertext, then open it after applying the commit. The transport receipt records durable acceptance of ciphertext. Resolve the current MLS epoch and verify the paired origin before releasing plaintext on loopback. [MLS experiment decision](../decisions/0017-restartable-mls-experiment.md) · [Local operation](../../packages/node/README.md#restartable-mls-experiment)
 
+## Automatic MLS bootstrap
+
+Set `mlsBootstrapCatchup` on the configured coordinator and the one or two invited devices. Pair the coordinator with each invitee and accept the sequence 1 signed roster. The coordinator asks the invitees for their persisted KeyPackages in device ID order, then creates the first MLS epoch with all packages. Invitees obtain the saved Welcome and join through OpenMLS. An unavailable invitee delays bootstrap and the worker retries with its existing backoff.
+
+On the paired listener, `POST /v1/peer/mls-bootstrap` takes `{groupId, sequence, headHash}` for the current signed bootstrap. As the authenticated requester, the coordinator receives the responding invitee's `keyPackage`. An invitee receives the coordinator's `welcome`. Replies echo the exact scope and return one artifact within 97 KiB. When membership advances, the bootstrap artifacts become unavailable through this route. [Bootstrap decision](../decisions/0025-automatic-mls-bootstrap.md)
+
 ## Automatic MLS removal catch-up
 
 Set `mlsRemovalCatchup` to `true` on participating MLS profiles to enable recovery. The three-to-two-device profile supports the transition from signed bootstrap at sequence 1 to one removal at sequence 2. The coordinator prepares and stores the removal after accepting that signed head. A retained device first accepts the same signed head and verifies its previous durable MLS head matches the signed parent. Missing bootstrap state requires the local Welcome workflow.

@@ -31,6 +31,7 @@ export interface GroupProfile {
   readonly deviceKeys: ReadonlyMap<string, KeyObject>;
   readonly membershipSourcePeerId?: string;
   readonly mlsCoordinatorDeviceId?: string;
+  readonly mlsBootstrapCatchup?: boolean;
   readonly mlsRemovalCatchup?: boolean;
   readonly mlsRejoinCatchup?: boolean;
 }
@@ -41,6 +42,7 @@ interface Membership {
   readonly deviceKeys: ReadonlyMap<string, KeyObject>;
   readonly sourcePeerId?: string;
   readonly mlsCoordinatorDeviceId?: string;
+  readonly mlsBootstrapCatchup: boolean;
   readonly mlsRemovalCatchup: boolean;
   readonly mlsRejoinCatchup: boolean;
 }
@@ -60,6 +62,11 @@ interface GroupScope {
 export interface MlsRemoval extends GroupScope {
   parentHash: string;
   coordinator: string;
+}
+
+export interface MlsBootstrap extends GroupScope {
+  coordinator: string;
+  invitees: readonly string[];
 }
 
 export interface MlsRejoin extends GroupScope {
@@ -123,6 +130,10 @@ export function readGroupProfiles(path: string): GroupProfile[] {
     if (coordinator !== undefined && (!identifier(coordinator) || !deviceKeys.has(coordinator))) {
       throw new TypeError("MLS coordinator must name a provisioned group device");
     }
+    const mlsBootstrapCatchup = value.mlsBootstrapCatchup;
+    if (mlsBootstrapCatchup !== undefined && (typeof mlsBootstrapCatchup !== "boolean" || (mlsBootstrapCatchup && coordinator === undefined))) {
+      throw new TypeError("MLS bootstrap catch-up requires a configured coordinator");
+    }
     const mlsRemovalCatchup = value.mlsRemovalCatchup;
     if (mlsRemovalCatchup !== undefined && (typeof mlsRemovalCatchup !== "boolean" || (mlsRemovalCatchup && coordinator === undefined))) {
       throw new TypeError("MLS removal catch-up requires a configured coordinator");
@@ -138,6 +149,7 @@ export function readGroupProfiles(path: string): GroupProfile[] {
       deviceKeys,
       ...(source === undefined ? {} : { membershipSourcePeerId: source }),
       ...(coordinator === undefined ? {} : { mlsCoordinatorDeviceId: coordinator }),
+      ...(mlsBootstrapCatchup === undefined ? {} : { mlsBootstrapCatchup }),
       ...(mlsRemovalCatchup === undefined ? {} : { mlsRemovalCatchup }),
       ...(mlsRejoinCatchup === undefined ? {} : { mlsRejoinCatchup }),
     };
@@ -261,6 +273,7 @@ export class GroupMemberships {
     const sourcePeerId = profile.membershipSourcePeerId;
     this.groups.set(profile.groupId, {
       state, verifyCommit, deviceKeys: profile.deviceKeys, mlsRemovalCatchup: profile.mlsRemovalCatchup === true,
+      mlsBootstrapCatchup: profile.mlsBootstrapCatchup === true,
       mlsRejoinCatchup: profile.mlsRemovalCatchup === true && profile.mlsRejoinCatchup === true,
       ...(sourcePeerId === undefined ? {} : { sourcePeerId }),
       ...(coordinator === undefined ? {} : { mlsCoordinatorDeviceId: coordinator }),
@@ -288,7 +301,7 @@ export class GroupMemberships {
   mlsCatchupGroups(): Array<{ groupId: string; coordinator: string }> {
     const groups: Array<{ groupId: string; coordinator: string }> = [];
     for (const [groupId, group] of this.groups) {
-      if (group.mlsRemovalCatchup && group.mlsCoordinatorDeviceId !== undefined) {
+      if ((group.mlsBootstrapCatchup || group.mlsRemovalCatchup) && group.mlsCoordinatorDeviceId !== undefined) {
         groups.push({ groupId, coordinator: group.mlsCoordinatorDeviceId });
       }
     }
@@ -317,6 +330,31 @@ export class GroupMemberships {
     }
     if (group.state.blocked) throw new StoreError("GROUP_MEMBERSHIP_BLOCKED", "group history is blocked by conflict", 409);
     return group;
+  }
+
+  mlsBootstrap(groupId: string, localNodeId: string): MlsBootstrap | null {
+    const { state, mlsBootstrapCatchup, mlsCoordinatorDeviceId: coordinator } = this.require(groupId);
+    if (!mlsBootstrapCatchup || state.blocked || coordinator === undefined || state.sequence !== 1 || !state.headHash
+      || state.members.length < 2 || state.members.length > 3) return null;
+    const operations = state.accepted[0]?.commit.operations;
+    if (operations?.length !== state.members.length || operations.some((operation) => operation.kind !== "add")) return null;
+    const members = state.members.map((member) => member.deviceId);
+    if (!members.includes(localNodeId) || !members.includes(coordinator)) return null;
+    const invitees = members.filter((device) => device !== coordinator).sort();
+    return { groupId, sequence: state.sequence, headHash: state.headHash, coordinator, invitees };
+  }
+
+  authorizeMlsBootstrap(value: unknown, localNodeId: string, peerId: string): MlsBootstrap {
+    const { groupId, sequence, headHash } = parseMembershipCursor(value);
+    const group = this.authorizeHistory(groupId, localNodeId, peerId);
+    if (!group.mlsBootstrapCatchup || localNodeId === peerId || ![localNodeId, peerId].includes(group.mlsCoordinatorDeviceId ?? "")) {
+      throw new StoreError("GROUP_NOT_AVAILABLE", "MLS bootstrap is unavailable to this peer", 404);
+    }
+    const bootstrap = this.mlsBootstrap(groupId, localNodeId);
+    if (!bootstrap || bootstrap.sequence !== sequence || bootstrap.headHash !== headHash) {
+      throw new StoreError("MLS_BOOTSTRAP_UNAVAILABLE", "MLS bootstrap requires the current signed bootstrap head", 409);
+    }
+    return bootstrap;
   }
 
   private removalState(group: Membership): GroupState | null {

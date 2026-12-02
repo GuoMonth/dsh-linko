@@ -4,6 +4,8 @@ English | [中文](0024-automatic-mls-rejoin.zh.md)
 
 Accepted for the three-device MLS experiment and its signed removal and rejoin.
 
+ADR 0025 adds optional automatic bootstrap to the same experiment. [Automatic bootstrap](0025-automatic-mls-bootstrap.md)
+
 ## Decision
 
 Enable automatic rejoin per group with `mlsRejoinCatchup` and the existing removal catch-up setting. The signed sequence 3 addition authorizes one preprovisioned replacement for the removed principal. The fresh device sends its persisted OpenMLS KeyPackage to the paired coordinator. The coordinator generates the addition and Welcome in one SQLite transaction. A retry with the same package receives the same Welcome after a restart.

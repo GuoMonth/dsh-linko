@@ -28,3 +28,4 @@ Decision records capture choices that affect the product boundary, protocol, or 
 - [0022 SQLCipher for MLS state](0022-sqlcipher-mls-state.md)
 - [0023 Encrypted MLS state export](0023-encrypted-mls-state-export.md)
 - [0024 Automatic MLS rejoin catch-up](0024-automatic-mls-rejoin.md)
+- [0025 Automatic MLS bootstrap](0025-automatic-mls-bootstrap.md)

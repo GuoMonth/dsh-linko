@@ -28,8 +28,8 @@ const mls = mlsHelper && mlsDirectory
     state: process.env.LINKO_MLS_STATE_KEY_FILE,
   })
   : undefined;
-if (!mls && groupProfiles.some((profile) => profile.mlsRemovalCatchup)) {
-  throw new Error("MLS removal catch-up requires the local MLS helper");
+if (!mls && groupProfiles.some((profile) => profile.mlsBootstrapCatchup || profile.mlsRemovalCatchup)) {
+  throw new Error("MLS catch-up requires the local MLS helper");
 }
 const store = new NodeStore({ peers, actionGrants, groupProfiles, groupSigningKey });
 const peerWss = process.env.LINKO_PEER_WSS !== "0";

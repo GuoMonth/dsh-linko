@@ -64,6 +64,12 @@
 
 群投递入口接受本地管理 API 返回的密文封包。固定封面和签名路由字段可见。密文封包写入既有事件和 outbox 记录。入口拒绝明文封面或正文、名单版本不符及未保护的群封包。已取得签名名单但尚缺 MLS 提交的收件方可先持久保存密文，应用提交后再打开。传输回执记录密文已持久接收。通过回环返回明文前，检查当前 MLS 纪元和配对来源。 [MLS 实验决策](../decisions/0017-restartable-mls-experiment.zh.md) · [本地操作](../../packages/node/README.zh.md#可重启-mls-实验)
 
+## 自动初始化 MLS 群
+
+在协调者和一至两台受邀设备上设置 `mlsBootstrapCatchup`。协调者与各受邀设备显式配对，再接受序号 1 的签名名单。协调者按设备 ID 顺序请求受邀设备的持久化 KeyPackage，集齐后创建首个 MLS 纪元。受邀设备取回已保存的 Welcome，经 OpenMLS 加入。受邀设备暂不可用时，初始化延后，任务按既有退避重试。
+
+配对监听器的 `POST /v1/peer/mls-bootstrap` 接收当前签名初始化的 `{groupId, sequence, headHash}`。协调者发起请求时取得响应设备的 `keyPackage`，受邀设备发起请求时取得协调者的 `welcome`。响应返回确切请求范围与一条控制消息，上限为 97 KiB。名单推进后，此入口关闭初始化消息补取。 [初始化决策](../decisions/0025-automatic-mls-bootstrap.zh.md)
+
 ## 自动补取 MLS 移除提交
 
 参与设备将 MLS 群配置中的 `mlsRemovalCatchup` 设为 `true` 即可启用补取。三台设备减为两台设备的配置只支持从序号 1 的签名初始化到序号 2 的一次移除。协调者接受该签名名单后生成并保存移除提交。存续设备先接受同一签名名单，并核对上一份持久化 MLS 名单与签名父版本一致。缺少初始化状态时通过本地 Welcome 流程恢复。

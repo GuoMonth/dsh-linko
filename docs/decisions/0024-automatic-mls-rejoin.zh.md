@@ -4,6 +4,8 @@
 
 适用于三设备 MLS 实验及其签名移除和重入流程。
 
+ADR 0025 为同一实验增加可选的自动初始化。 [自动初始化](0025-automatic-mls-bootstrap.zh.md)
+
 ## 决策
 
 在群配置中同时打开 `mlsRejoinCatchup` 和既有移除补取。序号 3 的签名加入为此前被移除的主体授权一台预置的新设备。新设备将持久化的 OpenMLS KeyPackage 发送给配对协调者。协调者在一次 SQLite 事务中生成加入提交和 Welcome。使用同一个包重试可在协调者重启后收到同一份 Welcome。
