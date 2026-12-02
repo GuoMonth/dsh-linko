@@ -16,7 +16,7 @@ Start with an explicit endpoint and out-of-band key verification. Endpoint chang
 
 Configured rendezvous and bounded peer exchange can be added for routed segments. They cannot bypass blocked IP paths. No DHT, mandatory public bootstrap, or network-wide flooding belongs in the baseline. Discovery, task-query expansion, and state synchronization have separate budgets.
 
-The IPv4 LAN prototype opts in by selecting a local non-loopback address on the peer listener's interface. DNS-SD advertises `_linko._tcp.local` with an ephemeral instance name, HTTPS address and port, and protocol version. The node lists up to 64 untrusted hints on loopback `GET /v1/discovery`. Hints deduplicate by endpoint and expire after at most 60 seconds. Announcements and queries use a 30-second interval. Query responses are rate-limited to one per second. Discovery has no write path to the peer directory. [ADR 0016](../decisions/0016-lan-discovery-hints.md)
+The IPv4 LAN prototype opts in by selecting a local non-loopback address on the peer listener's interface. DNS-SD advertises `_linko._tcp.local` with an ephemeral instance name, HTTPS address and port, and protocol version. The node lists up to 64 untrusted hints on loopback `GET /v1/discovery`, deduplicated by endpoint. The `mdns-sd` library schedules queries and announcements and expires records according to DNS-SD lifetimes. Goodbye or expiry removes the hint. If the discovery helper exits, the route reports inactive and clears the hints. Discovery has no write path to the peer directory. [ADR 0016](../decisions/0016-lan-discovery-hints.md)
 
 ## Pull contract
 

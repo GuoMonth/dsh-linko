@@ -91,7 +91,7 @@
 
 ## 阶段 5——发现与有界交换
 
-IPv4 发现原型已通过双容器组播测试。节点能看到彼此的非信任提示，投递前仍须显式配对。使用 `pnpm node:discovery-smoke` 运行。 [ADR 0016](docs/decisions/0016-lan-discovery-hints.zh.md)
+IPv4 发现原型使用 Rust `mdns-sd` 公布和浏览服务。双容器用例验证非信任提示、空 Peer 目录和服务撤回。使用 `pnpm node:discovery-smoke` 运行。 [ADR 0016](docs/decisions/0016-lan-discovery-hints.zh.md)
 
 - 对可选 mDNS/DNS-SD 提示进行实地验证。配置式 rendezvous 和有界 Peer 交换仍在计划中。
 - 分开发现、查询扩展和反熵预算；不增加应用层路由器或正文洪泛。

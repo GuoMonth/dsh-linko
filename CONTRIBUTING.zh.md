@@ -22,6 +22,14 @@ Linko 处于早期的规格驱动阶段。设计评审本身就是贡献，不�
 - 将 Vitest 用例放在 `packages/<package>/tests/` 下，命名为 `*.spec.ts`。测试公开行为，进程重启、构建产物入口和跨包集成继续由相应的冒烟测试覆盖。
 - 文档变更运行 `pnpm docs:check`。涉及运行时边界的改动运行 [CI](.github/workflows/ci.yml) 中对应的冒烟测试。
 
+## Rust 工具链
+
+通过 rustup 安装 Rust，用 `rustup update stable` 更新。`rust-toolchain.toml` 选择 stable 并包含 Rustfmt 与 Clippy。提交 Cargo 锁文件，构建和测试使用 `--locked`。 [Rustup 工具链](https://rust-lang.github.io/rustup/concepts/toolchains.html)
+
+- 运行 `pnpm node:discovery:build` 构建原生发现辅助进程。修改后运行 `cargo fmt --check --manifest-path native/discovery/Cargo.toml`、`cargo clippy --locked --manifest-path native/discovery/Cargo.toml --all-targets -- -D warnings` 和 `cargo test --locked --manifest-path native/discovery/Cargo.toml`。
+- 运行 `pnpm group:mls-prototype` 验证离线 OpenMLS 实验。各 Rust crate 分别管理锁文件。
+- 在 Linux 上运行 Docker 发现测试前，先安装对应的 musl 目标。x64 使用 `rustup target add x86_64-unknown-linux-musl`，arm64 使用 `rustup target add aarch64-unknown-linux-musl`，然后运行 `pnpm node:discovery-smoke`。
+
 ## 编程规范
 
 - 在边界把不可信输入作为 `unknown` 验证，再传递收窄后的类型。用 `satisfies` 校验字面量，避免 `any`、未经验证的类型断言和非空断言。

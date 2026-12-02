@@ -22,6 +22,14 @@ Use pnpm 12 and TypeScript 7. Linko requires Node.js 24.22.3 or later within the
 - Place Vitest specs under `packages/<package>/tests/` as `*.spec.ts`. Test public behavior and keep process restarts, compiled entry points, and package integration covered by their smoke checks.
 - Run `pnpm docs:check` for documentation and the affected smoke commands from [CI](.github/workflows/ci.yml) for changes that cross runtime boundaries.
 
+## Rust toolchain
+
+Install Rust through rustup and use `rustup update stable` to update it. `rust-toolchain.toml` selects stable and includes Rustfmt and Clippy. Keep Cargo lockfiles checked in and use `--locked` for builds and tests. [Rustup toolchains](https://rust-lang.github.io/rustup/concepts/toolchains.html)
+
+- Build the native discovery helper with `pnpm node:discovery:build`. For helper changes, run `cargo fmt --check --manifest-path native/discovery/Cargo.toml`, `cargo clippy --locked --manifest-path native/discovery/Cargo.toml --all-targets -- -D warnings`, and `cargo test --locked --manifest-path native/discovery/Cargo.toml`.
+- Run `pnpm group:mls-prototype` for the offline OpenMLS experiment. Each Rust crate owns its own lockfile.
+- For the Linux Docker discovery check, install the matching musl target using `rustup target add x86_64-unknown-linux-musl` on x64 or `rustup target add aarch64-unknown-linux-musl` on arm64. Then run `pnpm node:discovery-smoke`.
+
 ## Coding conventions
 
 - Validate untrusted data as `unknown` at the boundary. Pass the narrowed type onward and use `satisfies` to check literals. Avoid `any`, unchecked assertions, and non-null assertions.

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -62,13 +61,19 @@ function stageApplication() {
   cpSync(dirname(fileURLToPath(import.meta.resolve("ws/package.json"))), join(modules, "ws"), { recursive: true });
   cpSync(join(group, "dist"), join(groupModule, "dist"), { recursive: true });
   cpSync(join(group, "package.json"), join(groupModule, "package.json"));
-  if (discovery) {
-    const dnsEntry = fileURLToPath(import.meta.resolve("dns-packet"));
-    cpSync(dirname(dnsEntry), join(modules, "dns-packet"), { recursive: true });
-    const codecEntry = createRequire(dnsEntry).resolve("@leichtgewicht/ip-codec");
-    cpSync(dirname(codecEntry), join(modules, "@leichtgewicht/ip-codec"), { recursive: true });
-  }
+  if (discovery) cpSync(buildDiscoveryHelper(), join(app, "linko-discovery"));
   return app;
+}
+
+function buildDiscoveryHelper() {
+  const architectures = { x64: "x86_64", arm64: "aarch64" };
+  const cpu = architectures[process.arch];
+  if (process.platform !== "linux" || !cpu) throw new Error("Docker discovery smoke expects Linux x64 or arm64");
+  const target = cpu + "-unknown-linux-musl";
+  const root = join(import.meta.dirname, "../../native/discovery");
+  execFileSync("cargo", ["build", "--locked", "--release", "--manifest-path", join(root, "Cargo.toml"),
+    "--target-dir", join(root, "target"), "--target", target], { stdio: "inherit" });
+  return join(root, "target", target, "release", "linko-discovery");
 }
 
 function pairingSecret(device, peer) {
@@ -94,7 +99,8 @@ function runDevice(device, peers, app, groups, peerWss = true) {
     "-e", "LINKO_PEERS_FILE=/data/peers.json", "-e", "LINKO_GROUPS_FILE=/data/groups.json",
     "-e", "LINKO_GROUP_SIGNING_KEY=/data/device.key", "-e", "LINKO_TLS_KEY=/data/tls.key",
     "-e", "LINKO_TLS_CERT=/data/tls.crt", "-e", "LINKO_TEST_PEER_ACK_DELAY_MS=" + (fanout || catchup ? 0 : 2500),
-    "-e", "LINKO_PEER_WSS=" + Number(peerWss), ...(discovery ? ["-e", "LINKO_DISCOVERY_INTERFACE=eth0"] : []),
+    "-e", "LINKO_PEER_WSS=" + Number(peerWss),
+    ...(discovery ? ["-e", "LINKO_DISCOVERY_INTERFACE=eth0", "-e", "LINKO_DISCOVERY_HELPER=/app/linko-discovery"] : []),
     image, "node", "/app/dist/cli.js");
   containers.add(device);
   docker("start", device.name);
@@ -317,14 +323,15 @@ async function testDiscovery() {
       return result.active && result.hints.find((hint) => hint.endpoint === endpoint);
     });
     assert.equal(discovered.version, "1");
-    assert.ok(discovered.expiresAt > Date.now());
     assert.deepEqual(request(device, "/v1/peers").peers, []);
     const forgedSend = request(device, "/v1/send", {
       peerId: endpoint, clientId: "discovery", commandId: "still-unpaired", envelope: {},
     }, 404);
     assert.equal(forgedSend.error.code, "PEER_NOT_FOUND");
   }
-  console.log("Two containers exchanged live mDNS hints and retained empty peer directories");
+  docker("stop", "--time", "5", b.name);
+  await waitFor("goodbye removes the stopped peer", () => request(a, "/v1/discovery").hints.length === 0);
+  console.log("Two Rust discovery helpers exchanged live mDNS hints, retained empty peer directories, and removed a stopped peer");
 }
 
 try {

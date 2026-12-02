@@ -12,7 +12,7 @@ SQLite owns durable accepted events and local operational state. The transaction
 
 WSS sessions must have authenticated peer scope, bounded frames and queues, backpressure, liveness checks, and reconnect backoff. Reconnect resumes from the last durable checkpoint through REST; uncertain deliveries retry the same event identity from the outbox. Live traffic and recovered traffic share deduplication, so a reconnect must not create another inbox item or repeat an approved action.
 
-WebTransport and QUIC remain deferred experiments, with no release commitment. Reconsider them only after a measured bottleneck, a bounded experiment, and evidence that the same durable recovery and authenticated TCP fallback still work.
+WebTransport and QUIC remain deferred experiments, with no release commitment. Reconsider them only after a measured bottleneck, a bounded experiment, and evidence that the same durable recovery and authenticated TCP fallback still work. Quinn with rustls is a candidate for the native QUIC transport. [Quinn](https://github.com/quinn-rs/quinn)
 
 mDNS/DNS-SD is an optional discovery hint only. Advertise minimal endpoint and version information; an advertisement neither authenticates a peer nor grants membership or permission. Explicit pairing and out-of-band verification remain available when discovery is absent.
 

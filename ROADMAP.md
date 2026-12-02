@@ -91,7 +91,7 @@ Exit evidence: group content is not claimed as E2EE until key lifecycle, removal
 
 ## Phase 5 — Discovery and bounded exchange
 
-The IPv4 discovery prototype passes a two-container multicast test. Each node shows the other as an untrusted hint, with explicit pairing still required before delivery. `pnpm node:discovery-smoke` runs the fixture. [ADR 0016](docs/decisions/0016-lan-discovery-hints.md)
+The IPv4 discovery prototype uses Rust `mdns-sd` for service publication and browsing. The two-container fixture verifies untrusted hints, an empty peer directory, and service withdrawal. `pnpm node:discovery-smoke` runs the fixture. [ADR 0016](docs/decisions/0016-lan-discovery-hints.md)
 
 - Extend the optional mDNS/DNS-SD hints with field validation. Configured rendezvous and bounded peer exchange remain planned.
 - Keep discovery, query expansion, and anti-entropy budgets separate; add no application-layer router or payload flooding.

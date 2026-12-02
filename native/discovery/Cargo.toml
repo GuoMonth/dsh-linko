@@ -1,0 +1,10 @@
+[package]
+name = "linko-discovery"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+mdns-sd = { version = "=0.22.0", default-features = false }
+serde_json = "1"
