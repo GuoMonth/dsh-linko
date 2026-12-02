@@ -85,7 +85,9 @@ For manual setup, explicitly pair the participating nodes and use a distinct bea
 
 ### Loopback capacity evidence
 
-Run `pnpm node:group-scale-smoke` for 2, 50, 200, and 500 principals, or pass a single supported size. The fixture uses a persistent SQLite sender and independent in-memory SQLite recipients with real loopback HTTPS listeners in one process. The 200-member run reopens the sender and its database while jobs are still deferred.
+Run `pnpm node:group-scale-smoke` for 2, 50, 200, and 500 principals, or pass the supported sizes you want to run. The fixture uses a persistent SQLite sender and independent in-memory SQLite recipients with real loopback HTTPS listeners in one process. The 200-member run reopens the sender and its database while jobs are still deferred.
+
+In the two-member fault case, a dedicated membership signer process signs the initial roster and exits. The fixture provisions only its public key on the running nodes. The local membership API rejects a change signed by a different key, then the existing members deliver and confirm a group post over TLS. In the 500-member fault case, the local API refuses a signed 501-member plan and receives two conflicting signed joins against a 499-member parent. One join reaches 500. The sibling is quarantined, and after a SQLite restart the group send API refuses to enqueue a post under the conflicting head.
 
 One Linux x64 run on an AMD Ryzen 9 9950X with Node.js 24.22.3 and one small post per profile recorded the following results. The byte counts come from receiver TLS sockets. Queue peaks are sampled. Field acceptance requires runs on representative physical devices and networks.
 

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, X509Certificate } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -10,13 +10,23 @@ import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
 import { createNodeServer, createPeerServer } from "./dist/server.js";
 import { NodeStore } from "./dist/store.js";
 
+const groupId = "group:loopback-scale";
+const authority = generateKeyPairSync("ed25519");
+const signer = { principalId: "person:authority", deviceId: "device-authority" };
+
+if (process.argv[2] === "--sign-offline-roster") {
+  const operations = JSON.parse(readFileSync(0, "utf8"));
+  writeFileSync(1, JSON.stringify({
+    authority: authority.publicKey.export({ format: "pem", type: "spki" }),
+    roster: signedRoster(1, null, operations),
+  }));
+  process.exit(0);
+}
+
 const profiles = process.argv.slice(2).map(Number);
 const sizes = profiles.length === 0 ? [2, 50, 200, 500] : profiles;
 for (const size of sizes) assert.ok([2, 50, 200, 500].includes(size), "expected a 2, 50, 200, or 500 participant profile");
 const directory = mkdtempSync(join(tmpdir(), "linko-group-scale-"));
-const groupId = "group:loopback-scale";
-const authority = generateKeyPairSync("ed25519");
-const signer = { principalId: "person:authority", deviceId: "device-authority" };
 
 function certificates() {
   const keyPath = join(directory, "fixture.key");
@@ -64,11 +74,16 @@ async function until(label, check) {
 async function verifyProfile(count, { tls, certSha256 }) {
   const [sender, ...recipients] = Array.from({ length: count }, (_, index) => member(index));
   const all = [sender, ...recipients];
-  const groupProfiles = [{ groupId, authority: signer, authorityKey: authority.publicKey,
-    deviceKeys: new Map(all.map(({ deviceId, keys }) => [deviceId, keys.publicKey])) }];
   const additions = all.map(({ deviceId, principalId }) => ({ kind: "add", deviceId, principalId }));
-  const initial = signedRoster(1, null, additions.slice(0, 250));
+  const offline = count === 2
+    ? JSON.parse(execFileSync(process.execPath, [import.meta.filename, "--sign-offline-roster"], {
+      input: JSON.stringify(additions), encoding: "utf8", timeout: 5000,
+    })) : null;
+  const verifyKey = offline ? createPublicKey(offline.authority) : authority.publicKey;
+  const initial = offline ? offline.roster : signedRoster(1, null, additions.slice(0, 250));
   const commits = additions.length <= 250 ? [initial] : [initial, signedRoster(2, initial.commitHash, additions.slice(250))];
+  const groupProfiles = [{ groupId, authority: signer, authorityKey: verifyKey,
+    deviceKeys: new Map(all.map(({ deviceId, keys }) => [deviceId, keys.publicKey])) }];
   const peers = [];
   const metrics = { connections: 0, live: 0, peakConnections: 0, bytesRead: 0, bytesWritten: 0, requests: 0 };
   const timing = new Map();
@@ -111,6 +126,20 @@ async function verifyProfile(count, { tls, certSha256 }) {
     for (const commit of commits) assert.equal(source.groups.import(commit).kind, "applied");
     local = createNodeServer({ store: source, peerWss: false, websocket: false });
     const port = await listen(local);
+    if (count === 2) {
+      const parent = commits.at(-1);
+      const next = signedRoster(parent.sequence + 1, parent.commitHash, [
+        { kind: "remove", principalId: recipients[0].principalId, deviceId: recipients[0].deviceId },
+      ]);
+      const rejected = await fetch("http://127.0.0.1:" + port + "/v1/groups/membership", {
+        method: "POST", signal: AbortSignal.timeout(5000), headers: { "content-type": "application/json" },
+        body: JSON.stringify(next),
+      });
+      const result = await rejected.json();
+      assert.equal(rejected.status, 409);
+      assert.equal(result.reason, "invalid-signature");
+      assert.equal(result.headHash, parent.commitHash);
+    }
     const envelope = {
       kind: "message.human",
       cover: { title: "Scale fixture", preview: "", actor: { kind: "human", id: sender.principalId }, status: "message" },
@@ -163,6 +192,9 @@ async function verifyProfile(count, { tls, certSha256 }) {
     for (const { store } of peers) assert.deepEqual(store.inbox().map((item) => item.eventId), [eventId]);
     assert.equal(timing.size, count - 1);
     await until("receiver sockets close", () => metrics.live === 0);
+    if (offline) console.log(JSON.stringify({
+      groupFault: "offline-authority", authorizedRosterSequence: initial.sequence, recipientsConfirmed: timing.size,
+    }));
     const sorted = [...timing.values()].sort((a, b) => a - b);
     console.log(JSON.stringify({
       participants: count, recipientsConfirmed: timing.size,
@@ -179,9 +211,87 @@ async function verifyProfile(count, { tls, certSha256 }) {
   }
 }
 
+async function verifyCapBoundary() {
+  const members = Array.from({ length: 501 }, (_, index) => member(index));
+  const additions = members.map(({ deviceId, principalId }) => ({ kind: "add", deviceId, principalId }));
+  const first = signedRoster(1, null, additions.slice(0, 250));
+  const precap = signedRoster(2, first.commitHash, additions.slice(250, 499));
+  const cap = additions.slice(499);
+  const overflow = signedRoster(3, precap.commitHash, cap);
+  const contenders = cap.map((candidate) => signedRoster(3, precap.commitHash, [candidate]));
+  const options = {
+    dbPath: join(directory, "cap-fork.sqlite"),
+    nodeId: members[0].deviceId,
+    groupSigningKey: members[0].keys.privateKey,
+    groupProfiles: [{
+      groupId, authority: signer, authorityKey: authority.publicKey,
+      deviceKeys: new Map(members.map(({ deviceId, keys }) => [deviceId, keys.publicKey])),
+    }],
+  };
+  let store = new NodeStore(options);
+  let admin = createNodeServer({ store, websocket: false, peerWss: false });
+  try {
+    for (const commit of [first, precap]) assert.equal(store.groups.import(commit).kind, "applied");
+    let base = "http://127.0.0.1:" + await listen(admin);
+    const post = async (path, body) => {
+      const response = await fetch(base + path, {
+        method: "POST", signal: AbortSignal.timeout(5000), headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, data: await response.json() };
+    };
+    const tooMany = await post("/v1/groups/membership", overflow);
+    assert.equal(tooMany.status, 409);
+    assert.equal(tooMany.data.reason, "over-cap");
+    assert.equal(tooMany.data.members.length, 499);
+    assert.equal(tooMany.data.headHash, precap.commitHash);
+
+    const attempts = await Promise.all(contenders.map((commit) => post("/v1/groups/membership", commit)));
+    const accepted = attempts.find(({ data }) => data.kind === "applied");
+    const conflict = attempts.find(({ data }) => data.kind === "quarantined");
+    assert.equal(accepted?.status, 200);
+    assert.equal(conflict?.status, 409);
+    assert.equal(conflict.data.members.length, 500);
+    assert.equal(conflict.data.headHash, accepted.data.headHash);
+    assert.equal(conflict.data.blocked.acceptedHash, accepted.data.headHash);
+
+    await close(admin);
+    store.close();
+    store = new NodeStore(options);
+    admin = createNodeServer({ store, websocket: false, peerWss: false });
+    base = "http://127.0.0.1:" + await listen(admin);
+    const response = await fetch(base + "/v1/groups/membership?groupId=" + encodeURIComponent(groupId));
+    assert.equal(response.status, 200);
+    const persisted = await response.json();
+    assert.equal(persisted.headHash, accepted.data.headHash);
+    assert.deepEqual(persisted.blocked, conflict.data.blocked);
+    const blocked = await post("/v1/groups/send", {
+      groupId, clientId: "capacity", commandId: "quarantined-at-cap",
+      envelope: {
+        kind: "message.human",
+        cover: { title: "Cap conflict", actor: { kind: "human", id: members[0].principalId }, status: "message" },
+        semantic: { intent: "inform", availableActions: [] },
+      },
+    });
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.data.error.code, "GROUP_MEMBERSHIP_BLOCKED");
+    assert.deepEqual(store.outbox(), []);
+    console.log(JSON.stringify({
+      groupFault: "concurrent-join-at-cap",
+      membershipBefore: 499, membershipAfter: persisted.members.length,
+      overflowStatus: tooMany.status, acceptedStatus: accepted.status, conflictingStatus: conflict.status,
+      groupSendAfterRestartStatus: blocked.status,
+    }));
+  } finally {
+    await close(admin);
+    store.close();
+  }
+}
+
 try {
   const fixture = certificates();
   for (const count of sizes) await verifyProfile(count, fixture);
+  if (sizes.includes(500)) await verifyCapBoundary();
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

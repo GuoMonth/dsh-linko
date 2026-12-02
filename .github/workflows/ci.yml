@@ -42,7 +42,7 @@ jobs:
       - if: matrix.node == '24.22.3'
         run: pnpm node:group-catchup-smoke
       - if: matrix.node == '24.22.3'
-        run: pnpm node:group-scale-smoke 200
+        run: pnpm node:group-scale-smoke 2 200 500
       - if: matrix.node == '24.22.3'
         run: |
           rustup update stable --no-self-update

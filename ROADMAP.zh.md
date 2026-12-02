@@ -69,6 +69,7 @@
 - `pnpm node:group-pair-smoke` 已在主分支的 Node.js 24.22.3 验证线通过。测试覆盖双向投递、HTTPS 回退、断网与进程暂停后的恢复，以及收件节点持久提交后崩溃。重试后 REST 追赶只返回一条入箱消息。发送节点观察到成员移除后停止待投递任务。 [主分支 CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46600781375)
 - `pnpm node:group-fanout-smoke` 验证一个收件方暂停时，在线端仍能确认。发送节点重启后，已确认的任务保持完成，未确认的任务按原事件 ID 追赶并只入箱一次。
 - `pnpm node:group-catchup-smoke` 选用一个显式配对节点作为签名成员提交来源。三个容器从空名单启动，验证断线后补齐提交，并在重启后使用恢复的成员版本投递。来源拒绝已移除设备的历史补取请求，即使该设备仍持有有效配对凭据。其余成员仍可补齐提交并接收新群帖。 [ADR 0015](docs/decisions/0015-signed-membership-catchup.zh.md)
+- 回环故障用例验证签发者退出后仍可投递、499 个成员时的并发签名加入，以及 SQLite 重启后的冲突隔离。提交触及 501 个成员时会被拒绝。 [故障轨迹](packages/node/README.zh.md#回环容量证据)
 - 持久 outbox 分批接纳群投递任务。`pnpm node:group-scale-smoke` 通过回环 HTTPS 验证 2、50、200、500 个主体，并在 200 主体用例中重启发送端。 [入队决策](docs/decisions/0020-bounded-group-outbox-admission.zh.md) · [测量结果](packages/node/README.zh.md#回环容量证据)
 
 ### 下一步
@@ -98,7 +99,7 @@
 - 过时的加密备份保持密封，由获准的新设备重新加入。真实节点用例验证控制窗口过期、新消息投递与旧密文拒绝。 [ADR 0031](docs/decisions/0031-stale-mls-state-recovery.zh.md)
 - 可选的配对密文信箱在无 MLS 状态的中继保存签名 OpenMLS 帖子。真实节点用例中断并重启中继，并验证作者离线时接收者仍能解密恢复的帖子。 [ADR 0029](docs/decisions/0029-mls-ciphertext-mailbox.zh.md)
 
-发布需要通过密钥生命周期、移除、离线恢复和 relay 密文测试。
+可选的两台至三台设备配置已通过密钥生命周期、移除、离线恢复和中继密文的自动化验收。
 
 ## 阶段 5——发现与有界交换
 
