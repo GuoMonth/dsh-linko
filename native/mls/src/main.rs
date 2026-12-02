@@ -16,6 +16,7 @@ use tls_codec::Deserialize as TlsDeserialize;
 
 mod read_cache;
 mod state_database;
+mod state_export;
 use read_cache::{ReadCache, ReadScope};
 
 const SUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
@@ -607,7 +608,16 @@ impl Request {
 }
 
 fn run() -> Result<Value> {
-    let path = env::args_os().nth(1).ok_or("state_path_required")?;
+    let mut args = env::args_os().skip(1);
+    let path = args.next().ok_or("state_path_required")?;
+    if path == "--export-state" {
+        let source = args.next().ok_or("state_path_required")?;
+        let target = args.next().ok_or("export_path_required")?;
+        if args.next().is_some() {
+            return Err("invalid_arguments");
+        }
+        return state_export::run(Path::new(&source), Path::new(&target));
+    }
     let request: Request =
         serde_json::from_reader(io::stdin().take(MAX_INPUT)).map_err(|_| "invalid_request")?;
     let mut db = state_database::open(Path::new(&path), request.state_key.as_deref())?;

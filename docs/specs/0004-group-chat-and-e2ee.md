@@ -88,7 +88,13 @@ The admitted device generates a KeyPackage using `key_package`. The coordinator 
 
 Set `LINKO_MLS_STATE_KEY_FILE` to an owner-only, separately generated 32-byte file to open a new `mls.sqlite` with SQLCipher. The key must differ from the read-result key. The helper verifies the database key before accessing the OpenMLS provider. With a configured but unavailable file the local operation reports `MLS_STATE_KEY_UNAVAILABLE`. Without a key for an encrypted database it reports `state_key_required`. With an incorrect key it reports `state_unlock_failed`.
 
-When key configuration meets an existing plaintext file, the helper reports `state_migration_required`. Keep the original file and its normal configuration until an explicit encrypted export and recovery plan is available. The option covers the native MLS state database. The node event log continues to hold the existing signed ciphertext envelope. [Storage decision](../decisions/0022-sqlcipher-mls-state.md)
+When key configuration meets an existing plaintext file, the helper reports `state_migration_required`. Use the explicit offline export workflow below to encrypt a copy. The option covers the native MLS state database. The node event log continues to hold the existing signed ciphertext envelope. [Storage decision](../decisions/0022-sqlcipher-mls-state.md)
+
+## Offline encrypted MLS export
+
+`pnpm node:mls:export-state SOURCE_MLS_DB TARGET_MLS_DB` creates a verified encrypted copy in an owner-only target directory. Set `LINKO_MLS_EXPORT_KEY_FILE` to the target 32-byte key file. Set `LINKO_MLS_STATE_KEY_FILE` when the source is encrypted. The command opens the source read-only and refuses an existing target. A failed unlock leaves no target file. Existing databases keep their bytes.
+
+For a same-device handover, stop the source cleanly and keep it stopped after capture. Start the replacement process with the exported `mls.sqlite`, its target key, the original node database and identity, and the original read-result key. Devices that have used a later state should rejoin with a fresh device identity. [Export decision](../decisions/0023-encrypted-mls-state-export.md)
 
 ## Evidence before release
 
