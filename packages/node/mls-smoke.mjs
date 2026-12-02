@@ -15,11 +15,10 @@ import { peerGate } from "./smoke-peer-gate.mjs";
 
 const working = mkdtempSync(join(tmpdir(), "linko-mls-smoke-"));
 const helper = join(import.meta.dirname, "../../native/mls/target/debug/linko-mls");
-const automatic = !process.argv.includes("--manual");
-const automaticRejoin = process.argv.includes("--auto-rejoin");
 const keyring = process.argv.includes("--keyring");
-const automaticBootstrap = process.argv.includes("--auto-bootstrap") || keyring;
-const mailbox = automaticBootstrap && !keyring;
+const automatic = !process.argv.includes("--manual") && !keyring;
+const automaticRejoin = process.argv.includes("--auto-rejoin");
+const automaticBootstrap = process.argv.includes("--auto-bootstrap");
 const groupId = "group:protected-fixture";
 const signer = { principalId: "person:authority", deviceId: "device-authority" };
 const authority = generateKeyPairSync("ed25519");
@@ -30,7 +29,7 @@ const devices = ["a", "b", "c", "c-new"].map((label) => ({
 const [a, b, c, fresh] = devices;
 const initialDevices = [a, b, c];
 const relay = { id: "device-mailbox", directory: join(working, "mailbox") };
-const fixtureNodes = mailbox ? [...devices, relay] : devices;
+const fixtureNodes = automaticBootstrap ? [...devices, relay] : devices;
 
 function ownFile(path, value) {
   writeFileSync(path, value, { mode: 0o600 });
@@ -710,8 +709,7 @@ async function verifyAutomaticBootstrap() {
   for (const device of [b, c]) {
     assert.deepEqual(await control(device, "open", bootstrap, { eventId: sent.eventId }), { content });
   }
-  if (keyring) await verifyKeyringHandover(bootstrap, sent.eventId, content);
-  if (mailbox) await verifyMailbox(bootstrap);
+  await verifyMailbox(bootstrap);
   const removal = membership(2, bootstrap.commitHash, [{ kind: "remove", principalId: c.principal, deviceId: c.id }]);
   await request(a, "/v1/groups/membership", removal);
   await assert.rejects(pullBootstrap(b, a, bootstrap), { message: "peer returned 409" });
@@ -753,6 +751,12 @@ async function verifyProtectedGroup() {
   assert.equal((await mlsStatus(b, first.eventId)).state, "ready");
   assertCiphertext(a, first.eventId, envelope.body.ciphertext, initial, true);
   assertCiphertext(b, first.eventId, envelope.body.ciphertext, initial);
+  if (keyring) {
+    // Exercise custody without polling MLS state during automatic bootstrap.
+    assert.deepEqual(await control(b, "open", bootstrap, { eventId: first.eventId }), { content: initial });
+    await verifyKeyringHandover(bootstrap, first.eventId, initial);
+    return;
+  }
 
   await stop(a, "SIGKILL");
   await stop(b, "SIGKILL");
