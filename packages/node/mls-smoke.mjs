@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
 import { GROUP_COMMITS_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
+import { fetchEnvelopes, openProtectedPost } from "../web/dist/api.js";
 
 const working = mkdtempSync(join(tmpdir(), "linko-mls-smoke-"));
 const helper = join(import.meta.dirname, "../../native/mls/target/debug/linko-mls");
@@ -586,6 +587,7 @@ try {
       await observeReady(b, removal);
     }
     assert.equal((await mlsStatus(b, unread.eventId)).state, "old_epoch");
+    assert.deepEqual(await openProtectedPost(b.base, unread.eventId), { state: "old_epoch" });
     assert.equal((await control(b, "open", removal, { eventId: unread.eventId }, 409)).error.code, "GROUP_HEAD_MISMATCH");
     assertCiphertext(b, unread.eventId, unreadEnvelope.body.ciphertext, unreadContent);
     const latest = { title: "new epoch cover", text: "new epoch protected body", surface: "new epoch private surface" };
@@ -594,8 +596,16 @@ try {
     await confirmed(sent.eventId, [b.id]);
     assertCiphertext(a, sent.eventId, next.body.ciphertext, latest, true);
     assertCiphertext(b, sent.eventId, next.body.ciphertext, latest);
+    const browserInbox = await fetchEnvelopes(b.base, null);
+    assert.equal(browserInbox.ok, true);
+    const protectedPost = browserInbox.value.envelopes.find(({ id }) => id === sent.eventId);
+    assert.equal(protectedPost?.protection, "mls");
+    assert.equal(protectedPost.inlineBody, null);
+    assert(!JSON.stringify(protectedPost).includes(next.body.ciphertext));
+    assert(!JSON.stringify(protectedPost).includes(latest.text));
     if (!automatic) {
       assert.equal((await mlsStatus(b, sent.eventId)).state, "waiting_mls");
+      assert.deepEqual(await openProtectedPost(b.base, sent.eventId), { state: "waiting_mls" });
       assert.equal((await control(b, "open", removal, { eventId: sent.eventId }, 409)).error.reason, "epoch_mismatch");
       assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "commit_rejected");
       assert.equal((await control(b, "apply", removal, { commit })).epoch, 2);
@@ -604,6 +614,9 @@ try {
     }
     assert.equal((await mlsStatus(b, sent.eventId)).state, "ready");
     assert.equal(cacheRow(b, first.eventId), undefined);
+    const browserOpen = await openProtectedPost(b.base, sent.eventId);
+    assert.equal(browserOpen.state, "opened");
+    assert.deepEqual(JSON.parse(browserOpen.text), latest);
     assert.deepEqual((await control(b, "open", removal, { eventId: sent.eventId })).content, latest);
     assert.deepEqual(nativeOpen(c, bootstrap, initialDevices, next, sent.eventId), { error: "message_rejected" });
     if (automatic) {

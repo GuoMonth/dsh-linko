@@ -91,8 +91,9 @@ The offline experiment uses OpenMLS 0.9.2 to exercise serialized Welcome, missed
 - An opt-in SQLCipher profile protects the local MLS state database. The fixture restarts an encrypted device and verifies missing and wrong keys fail without modifying the database. [ADR 0022](docs/decisions/0022-sqlcipher-mls-state.md)
 - SQLCipher exports both plaintext and encrypted state to verified encrypted copies. The fixture switches the stopped sender and recipient to their exports and checks cached reads and new delivery. [ADR 0023](docs/decisions/0023-encrypted-mls-state-export.md)
 - Opt-in MLS rejoin delivers a scoped Welcome to the fresh device. A retained device that missed removal and rejoin recovers both control commits in order after restart. [ADR 0024](docs/decisions/0024-automatic-mls-rejoin.md)
-- Define automatic bootstrap, control delivery beyond this rejoin profile, retained history, stale backup recovery, protected key custody, and user-visible recovery before release.
-- Verify that a relay stores only ciphertext and that the client exposes recovery and unavailability states.
+- The web inbox opens received protected posts on request through the local node. The integration checks a pending epoch, successful opening, and an unavailable old epoch. [Web inbox behavior](docs/specs/0004-group-chat-and-e2ee.md#protected-posts-in-the-web-inbox)
+- Define automatic bootstrap, control delivery beyond this rejoin profile, retained history, stale backup recovery, and protected key custody before release.
+- Verify ciphertext-only relay storage and client recovery when the relay is unavailable.
 
 Release requires passing key lifecycle, removal, offline recovery, and relay ciphertext tests.
 

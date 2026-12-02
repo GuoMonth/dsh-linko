@@ -18,7 +18,7 @@
  * be read as asserting that a LAN connection is safe.
  */
 
-import { parseEnvelopeBatch, parsePeers, type DecisionIntent, type Envelope, type Peer } from './model.js';
+import { parseEnvelopeBatch, parsePeers, sanitizeText, type DecisionIntent, type Envelope, type Peer } from './model.js';
 
 /** Default local node address. Overridable at runtime; nothing is hard-wired to it. */
 export const DEFAULT_API_BASE = 'http://127.0.0.1:8787';
@@ -85,6 +85,10 @@ export interface BodyResult {
 export interface EnvelopeDetailResult {
   readonly envelope: Envelope | null;
 }
+
+export type ProtectedPostResult =
+  | { readonly state: 'waiting_roster' | 'waiting_mls' | 'old_epoch' | 'blocked' | 'unavailable' | 'retry' }
+  | { readonly state: 'opened'; readonly text: string };
 
 function isHttpUrl(value: string): boolean {
   try {
@@ -159,7 +163,9 @@ async function requestJson(
 ): Promise<ApiOutcome<unknown>> {
   let response: Response;
   try {
-    response = await fetch(`${base}${path}`, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    response = await fetch(`${base}${path}`, { ...init, signal });
   } catch {
     return { ok: false, code: 'unreachable', detail: '', status: null };
   }
@@ -277,6 +283,50 @@ export async function fetchEnvelopeDetail(base: string, eventId: string): Promis
   if (!outcome.ok) return outcome;
   const parsed = parseEnvelopeBatch({ events: [outcome.value] });
   return { ok: true, value: { envelope: parsed.envelopes[0] ?? null } };
+}
+
+function protectedFailure(code: string): ProtectedPostResult {
+  return { state: ['unreachable', 'MLS_BUSY', 'GROUP_HEAD_MISMATCH'].includes(code) ? 'retry' : 'unavailable' };
+}
+
+export async function openProtectedPost(base: string, eventId: string, signal?: AbortSignal): Promise<ProtectedPostResult> {
+  if (!/^sha256:[a-f0-9]{64}$/.test(eventId)) return { state: 'unavailable' };
+  const init = { cache: 'no-store' as const, headers: { accept: 'application/json' }, ...(signal ? { signal } : {}) };
+  const query = new URLSearchParams({ eventId });
+  const readiness = await requestJson(base, `/v1/groups/mls?${query}`, init);
+  if (!readiness.ok) return protectedFailure(readiness.code);
+  const value = typeof readiness.value === 'object' && readiness.value !== null
+    ? readiness.value as Record<string, unknown> : {};
+  switch (value.state) {
+    case 'waiting_roster':
+    case 'waiting_mls':
+    case 'blocked':
+    case 'old_epoch':
+      return { state: value.state };
+    case 'ready':
+      break;
+    default:
+      return { state: 'unavailable' };
+  }
+  const opened = await requestJson(base, '/v1/groups/mls', {
+    ...init, method: 'POST',
+    headers: { ...init.headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ operation: 'open', eventId }),
+  });
+  if (!opened.ok) return protectedFailure(opened.code);
+  if (typeof opened.value !== 'object' || opened.value === null || !('content' in opened.value)) {
+    return { state: 'unavailable' };
+  }
+  const content = opened.value.content;
+  let text: string | undefined;
+  try {
+    text = typeof content === 'string' ? content : JSON.stringify(content);
+  } catch {
+    return { state: 'unavailable' };
+  }
+  return text === undefined || new TextEncoder().encode(text).length > 64 * 1024
+    ? { state: 'unavailable' }
+    : { state: 'opened', text: sanitizeText(text) };
 }
 
 /**

@@ -633,6 +633,36 @@ async function main() {
     check('no script element appears in the tree', findAll(card, (node) => node.tagName === 'SCRIPT').length === 0);
   }
 
+  section('Protected group posts');
+  const protectedEvent = model.parseEnvelope({
+    id: 'sha256:' + 'd'.repeat(64), originPeerId: 'device:sender',
+    cover: { title: 'Encrypted group post', actor: { kind: 'human', id: 'p:sender' } },
+    body: { format: 'mls-experiment-v1', ciphertext: 'opaque' },
+    inlineBody: 'unexpected fallback', bodyRef: { objectId: 'omitted-reference' },
+  });
+  check('a protected post exposes its cover without raw or fallback body data',
+    protectedEvent?.protection === 'mls' && protectedEvent.inlineBody === null && protectedEvent.bodyObjectId === null
+    && !JSON.stringify(protectedEvent).includes('opaque'));
+  if (protectedEvent !== null) {
+    const detail = { envelope: protectedEvent, decision: null, needsDecision: false, dismissed: false,
+      pendingConfirm: null, parentTitle: null, now: NOW };
+    const handlers = { onBeginDecision() {}, onConfirmDecision() {}, onCancelConfirm() {}, onRetryDecision() {},
+      onDismiss() {}, onUndismiss() {}, onMarkRead() {}, onAcknowledge() {}, onReply() {}, onOpenProtected() {} };
+    const initial = render.detailView(detail, handlers);
+    check('opening a protected post requires its dedicated control', allText(initial).includes('打开加密正文'));
+    check('protected posts omit the ordinary reply control',
+      findAll(initial, (node) => node.tagName === 'BUTTON' && node.textContent === '回复').length === 0);
+    const waiting = render.detailView({ ...detail, protectedPost: { state: 'waiting_mls' } }, handlers);
+    check('a missing epoch has a recovery status and an explicit retry',
+      allText(waiting).includes('等待 MLS 纪元补齐') && allText(waiting).includes('重试打开'));
+    const old = render.detailView({ ...detail, protectedPost: { state: 'old_epoch' } }, handlers);
+    check('old-epoch posts report unavailable content', allText(old).includes('已结束的纪元'));
+    const payload = '<img src=x onerror=alert(1)>';
+    const opened = render.detailView({ ...detail, protectedPost: { state: 'opened', text: payload } }, handlers);
+    check('decrypted content is rendered as literal text',
+      allText(opened).includes(payload) && findAll(opened, (node) => node.tagName === 'IMG').length === 0);
+  }
+
   section('Themes');
   for (const token of ['--c-ground', '--c-ink', '--c-attention', '--c-good', '--c-bad', '--c-info', '--c-accent']) {
     check(`theme defines ${token}`, css.includes(`${token}:`));
