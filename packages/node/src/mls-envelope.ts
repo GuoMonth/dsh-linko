@@ -3,6 +3,8 @@ import { StoreError } from "./store-error.js";
 import type { Envelope } from "./types.js";
 
 export const MLS_ENVELOPE_FORMAT = "mls-experiment-v1";
+const MAX_ENCODED_MLS_BYTES = 96 * 1024;
+export const MLS_CONTROL_BYTES = MAX_ENCODED_MLS_BYTES + 1024;
 const title = "Encrypted group post";
 const preview = "Open on a recipient device";
 const status = "message";
@@ -12,7 +14,7 @@ function fields(value: Record<string, unknown>, allowed: readonly string[]): boo
 }
 
 export function mlsCiphertext(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 96 * 1024 && /^[A-Za-z0-9_-]+$/.test(value)
+  return typeof value === "string" && value.length <= MAX_ENCODED_MLS_BYTES && /^[A-Za-z0-9_-]+$/.test(value)
     && Buffer.from(value, "base64url").toString("base64url") === value;
 }
 

@@ -36,7 +36,7 @@ export function startMembershipCatchup(store: NodeStore, mls?: MlsRuntime): () =
           }
         } finally {
           if (target.mls && !store.isClosed && !shutdown.signal.aborted) {
-            target.settledMlsHead = await target.mls.catchUpRemoval(store, target.groupId, target.settledMlsHead, shutdown.signal);
+            target.settledMlsHead = await target.mls.catchUp(store, target.groupId, target.settledMlsHead, shutdown.signal);
           }
         }
         target.failures = 0;

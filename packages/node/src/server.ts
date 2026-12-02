@@ -8,7 +8,8 @@ import { LiveHub } from "./live.js";
 import { startMembershipCatchup } from "./membership-catchup.js";
 import type { MlsRuntime } from "./mls-runtime.js";
 import { attachPeerLive, PeerLiveSender } from "./peer-live.js";
-import { authenticatePeer, createPeerDelivery, deliverOverHttps, DIRECT_DELIVERY_PATH, GROUP_COMMITS_PATH, GROUP_DELIVERY_PATH, MLS_REMOVAL_PATH, peerReceiptDelayMs, readJsonBody as readBody, record } from "./peer-transport.js";
+import { MLS_CONTROL_BYTES } from "./mls-envelope.js";
+import { authenticatePeer, createPeerDelivery, deliverOverHttps, DIRECT_DELIVERY_PATH, GROUP_COMMITS_PATH, GROUP_DELIVERY_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, peerReceiptDelayMs, readJsonBody as readBody, record } from "./peer-transport.js";
 
 export { isPeerCertificateValid } from "./peer-transport.js";
 
@@ -80,7 +81,8 @@ function mutationContentType(req: IncomingMessage): void {
 async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore, allowedOrigins: readonly string[], peerOnly: boolean, liveHub?: LiveHub, discovery?: LanDiscovery, mls?: MlsRuntime): Promise<void> {
   if (peerOnly) {
     const path = req.url?.split("?", 1)[0];
-    if (req.method !== "POST" || (path !== DIRECT_DELIVERY_PATH && path !== GROUP_DELIVERY_PATH && path !== GROUP_COMMITS_PATH && path !== MLS_REMOVAL_PATH)) {
+    if (req.method !== "POST" || (path !== DIRECT_DELIVERY_PATH && path !== GROUP_DELIVERY_PATH
+      && path !== GROUP_COMMITS_PATH && path !== MLS_REMOVAL_PATH && path !== MLS_REJOIN_PATH)) {
       json(res, 404, { error: { code: "NOT_FOUND", message: "peer route not found" } }); return;
     }
     mutationContentType(req);
@@ -92,8 +94,17 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
     }
     if (path === MLS_REMOVAL_PATH) {
       if (!mls) throw new StoreError("GROUP_NOT_AVAILABLE", "MLS removal is unavailable to this peer", 404);
-      const removal = store.groups.authorizeMlsRemoval(await readBody(req, 4096), store.nodeId, peer.peerId);
-      json(res, 200, await mls.exportRemoval(store, removal));
+      const scope = await readBody(req, 4096);
+      const removal = store.groups.authorizeMlsRemoval(scope, store.nodeId, peer.peerId);
+      const artifact = await mls.exportRemoval(store, removal);
+      store.groups.authorizeMlsRemoval(scope, store.nodeId, peer.peerId);
+      json(res, 200, artifact);
+      return;
+    }
+    if (path === MLS_REJOIN_PATH) {
+      if (!mls) throw new StoreError("GROUP_NOT_AVAILABLE", "MLS rejoin is unavailable to this peer", 404);
+      const scope = await readBody(req, MLS_CONTROL_BYTES);
+      json(res, 200, await mls.serveRejoin(store, scope, peer.peerId));
       return;
     }
     const body = await readBody(req);

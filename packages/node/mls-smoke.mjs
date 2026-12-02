@@ -10,11 +10,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
-import { GROUP_COMMITS_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
+import { GROUP_COMMITS_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
 
 const working = mkdtempSync(join(tmpdir(), "linko-mls-smoke-"));
 const helper = join(import.meta.dirname, "../../native/mls/target/debug/linko-mls");
 const automatic = !process.argv.includes("--manual");
+const automaticRejoin = process.argv.includes("--auto-rejoin");
 const groupId = "group:protected-fixture";
 const signer = { principalId: "person:authority", deviceId: "device-authority" };
 const authority = generateKeyPairSync("ed25519");
@@ -56,6 +57,7 @@ function prepare(device) {
     deviceKeys: Object.fromEntries(devices.map((member) => [member.id, publicPem(member.keys)])),
     mlsCoordinatorDeviceId: a.id,
     mlsRemovalCatchup: automatic,
+    mlsRejoinCatchup: automaticRejoin,
     ...(device === a ? {} : { membershipSourcePeerId: a.id }),
   }] }));
 }
@@ -163,6 +165,11 @@ async function observeReady(device, head) {
 
 function pullRemoval(device, coordinator, head) {
   return pairedJson(device, coordinator, MLS_REMOVAL_PATH, { groupId, headHash: head.commitHash, sequence: head.sequence });
+}
+
+function pullRejoin(device, coordinator, head, keyPackage) {
+  return pairedJson(device, coordinator, MLS_REJOIN_PATH,
+    { groupId, headHash: head.commitHash, sequence: head.sequence, keyPackage });
 }
 
 function pairedJson(device, coordinator, path, body) {
@@ -399,6 +406,72 @@ async function verifyRejoin({ removal, bootstrap, oldPackage, oldWelcome, before
   console.log("SQLCipher exported plaintext and encrypted MLS state for an offline handover without rewriting the source");
 }
 
+async function verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, oldPackage, unread, unreadEnvelope }) {
+  assert.deepEqual(native(b, bootstrap, initialDevices, { operation: "status" }),
+    { result: { sequence: 1, headHash: bootstrap.commitHash } });
+  const rejoin = membership(3, removal.commitHash, [{ kind: "add", principalId: fresh.principal, deviceId: fresh.id }]);
+  await request(a, "/v1/groups/membership", rejoin);
+  await until("coordinator awaits the fresh device", async () => (await mlsStatus(a)).state === "waiting_mls");
+  await assert.rejects(pullRejoin(c, a, rejoin, oldPackage), { message: "peer returned 404" });
+  await assert.rejects(pullRejoin(b, a, rejoin, oldPackage), { message: "peer returned 400" });
+  await assert.rejects(pullRejoin(fresh, a, rejoin), { message: "peer returned 400" });
+  await assert.rejects(pullRejoin(fresh, a, rejoin, oldPackage), { message: "peer returned 409" });
+  await assert.rejects(pullRejoin(b, a, { ...rejoin, commitHash: removal.commitHash }), { message: "peer returned 409" });
+  await assert.rejects(pullRemoval(fresh, a, removal), { message: "peer returned 409" });
+
+  const members = [a, b, fresh];
+  const rejoinDeviceId = fresh.id;
+  const { keyPackage } = native(fresh, rejoin, members, { operation: "key_package", rejoinDeviceId }).result;
+  const archive = new DatabaseSync(join(a.state, "mls.sqlite"));
+  try {
+    archive.exec(`PRAGMA busy_timeout = 1500;
+      CREATE TRIGGER refuse_removal_archive BEFORE INSERT ON removal_controls
+      BEGIN SELECT RAISE(ABORT, 'injected removal archive failure'); END;`);
+    assert.deepEqual(native(a, rejoin, members, { operation: "add", rejoinDeviceId, keyPackage }), { error: "storage_failed" });
+    assert.deepEqual(native(a, rejoin, members, { operation: "status" }),
+      { result: { sequence: 2, headHash: removal.commitHash } });
+  } finally {
+    archive.exec("DROP TRIGGER IF EXISTS refuse_removal_archive");
+    archive.close();
+  }
+
+  await start(fresh);
+  await observeReady(fresh, rejoin);
+  await assert.rejects(pullRejoin(fresh, a, rejoin, oldPackage), { message: "peer returned 409" });
+  const welcome = await pullRejoin(fresh, a, rejoin, keyPackage);
+  assert.deepEqual(Object.keys(welcome).sort(), ["groupId", "headHash", "sequence", "welcome"]);
+  const addition = await until("addition is available", () => pullRejoin(b, a, rejoin));
+  assert.deepEqual(Object.keys(addition).sort(), ["commit", "groupId", "headHash", "sequence"]);
+  assert.equal(addition.headHash, rejoin.commitHash);
+  assert.equal(addition.sequence, 3);
+  assert.deepEqual(await pullRemoval(b, a, removal), publishedRemoval);
+  await stop(a, "SIGKILL");
+  await stop(fresh, "SIGKILL");
+  await start(a);
+  const archivedRemoval = await until("archived removal is available", () => pullRemoval(b, a, removal));
+  assert.deepEqual(archivedRemoval, publishedRemoval);
+  assert.deepEqual(await pullRejoin(b, a, rejoin), addition);
+  assert.deepEqual(await pullRejoin(fresh, a, rejoin, keyPackage), welcome);
+  await assert.rejects(pullRemoval(c, a, removal), { message: "peer returned 404" });
+
+  await Promise.all([b, fresh].map(start));
+  await Promise.all([b, fresh].map((device) => observeReady(device, rejoin)));
+  assert.equal((await mlsStatus(b, unread.eventId)).state, "old_epoch");
+  assert.deepEqual(nativeOpen(fresh, rejoin, members, unreadEnvelope, unread.eventId), { error: "message_rejected" });
+  assert.deepEqual((await request(fresh, "/v1/inbox")).events, []);
+
+  const content = { text: "delivered after two missed roster changes" };
+  const { envelope } = await control(a, "encrypt", rejoin, { content });
+  const sent = await deliver(a, envelope, "after-automatic-rejoin");
+  await confirmed(sent.eventId, [b.id, fresh.id]);
+  for (const device of [b, fresh]) {
+    assert.deepEqual(await control(device, "open", rejoin, { eventId: sent.eventId }), { content });
+  }
+  assert.deepEqual(nativeOpen(c, bootstrap, initialDevices, envelope, sent.eventId), { error: "message_rejected" });
+  console.log("A failed removal archive write rolled back the addition and the same KeyPackage joined on retry");
+  console.log("A retained device caught up across removal and rejoin after restarting, and the fresh device joined through its scoped Welcome");
+}
+
 try {
   for (const device of devices) prepare(device);
   const ports = await reservedPorts();
@@ -469,6 +542,7 @@ try {
   await request(a, "/v1/groups/membership", removal);
   assert.equal((await deliver(a, stale, "refuse-stale", 409)).error.code, "GROUP_HEAD_MISMATCH");
   let commit;
+  let publishedRemoval;
   let wrongCommit;
   if (automatic) {
     await observeReady(a, removal);
@@ -476,6 +550,7 @@ try {
     await stop(a, "SIGKILL");
     await start(a);
     const afterCrash = await until("persisted removal is served after restart", () => pullRemoval(b, a, removal));
+    publishedRemoval = afterCrash;
     assert.deepEqual(afterCrash, beforeCrash);
     assert.deepEqual(await pullRemoval(b, a, removal), afterCrash);
     assert.equal(afterCrash.headHash, removal.commitHash);
@@ -498,45 +573,49 @@ try {
     ({ commit } = await control(a, "remove", removal));
     assert.equal((await control(a, "remove", removal)).commit, commit);
   }
-  await start(b);
-  await observeHead(b, removal);
-  if (automatic) {
-    await observeReady(b, removal);
-    await assert.rejects(pullRemoval(a, b, removal), { message: "peer returned 404" });
-    await stop(b, "SIGKILL");
+  if (automaticRejoin) {
+    await verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, oldPackage: cPackage, unread, unreadEnvelope });
+  } else {
     await start(b);
-    await observeReady(b, removal);
-  }
-  assert.equal((await mlsStatus(b, unread.eventId)).state, "old_epoch");
-  assert.equal((await control(b, "open", removal, { eventId: unread.eventId }, 409)).error.code, "GROUP_HEAD_MISMATCH");
-  assertCiphertext(b, unread.eventId, unreadEnvelope.body.ciphertext, unreadContent);
-  const latest = { title: "new epoch cover", text: "new epoch protected body", surface: "new epoch private surface" };
-  const next = (await control(a, "encrypt", removal, { content: latest })).envelope;
-  const sent = await deliver(a, next, "after-removal");
-  await confirmed(sent.eventId, [b.id]);
-  assertCiphertext(a, sent.eventId, next.body.ciphertext, latest, true);
-  assertCiphertext(b, sent.eventId, next.body.ciphertext, latest);
-  if (!automatic) {
-    assert.equal((await mlsStatus(b, sent.eventId)).state, "waiting_mls");
-    assert.equal((await control(b, "open", removal, { eventId: sent.eventId }, 409)).error.reason, "epoch_mismatch");
-    assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "commit_rejected");
-    assert.equal((await control(b, "apply", removal, { commit })).epoch, 2);
-    assert.equal((await control(b, "apply", removal, { commit })).epoch, 2);
-    assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "epoch_control_conflict");
-  }
-  assert.equal((await mlsStatus(b, sent.eventId)).state, "ready");
-  assert.equal(cacheRow(b, first.eventId), undefined);
-  assert.deepEqual((await control(b, "open", removal, { eventId: sent.eventId })).content, latest);
-  assert.deepEqual(nativeOpen(c, bootstrap, initialDevices, next, sent.eventId), { error: "message_rejected" });
-  if (automatic) {
-    await verifyRejoin({ removal, bootstrap, oldPackage: cPackage, oldWelcome: welcome, beforeRejoin: next, beforeEventId: sent.eventId });
+    await observeHead(b, removal);
+    if (automatic) {
+      await observeReady(b, removal);
+      await assert.rejects(pullRemoval(a, b, removal), { message: "peer returned 404" });
+      await stop(b, "SIGKILL");
+      await start(b);
+      await observeReady(b, removal);
+    }
+    assert.equal((await mlsStatus(b, unread.eventId)).state, "old_epoch");
+    assert.equal((await control(b, "open", removal, { eventId: unread.eventId }, 409)).error.code, "GROUP_HEAD_MISMATCH");
+    assertCiphertext(b, unread.eventId, unreadEnvelope.body.ciphertext, unreadContent);
+    const latest = { title: "new epoch cover", text: "new epoch protected body", surface: "new epoch private surface" };
+    const next = (await control(a, "encrypt", removal, { content: latest })).envelope;
+    const sent = await deliver(a, next, "after-removal");
+    await confirmed(sent.eventId, [b.id]);
+    assertCiphertext(a, sent.eventId, next.body.ciphertext, latest, true);
+    assertCiphertext(b, sent.eventId, next.body.ciphertext, latest);
+    if (!automatic) {
+      assert.equal((await mlsStatus(b, sent.eventId)).state, "waiting_mls");
+      assert.equal((await control(b, "open", removal, { eventId: sent.eventId }, 409)).error.reason, "epoch_mismatch");
+      assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "commit_rejected");
+      assert.equal((await control(b, "apply", removal, { commit })).epoch, 2);
+      assert.equal((await control(b, "apply", removal, { commit })).epoch, 2);
+      assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "epoch_control_conflict");
+    }
+    assert.equal((await mlsStatus(b, sent.eventId)).state, "ready");
+    assert.equal(cacheRow(b, first.eventId), undefined);
+    assert.deepEqual((await control(b, "open", removal, { eventId: sent.eventId })).content, latest);
+    assert.deepEqual(nativeOpen(c, bootstrap, initialDevices, next, sent.eventId), { error: "message_rejected" });
+    if (automatic) {
+      await verifyRejoin({ removal, bootstrap, oldPackage: cPackage, oldWelcome: welcome, beforeRejoin: next, beforeEventId: sent.eventId });
+    }
   }
   const { events } = await request(c, "/v1/inbox");
   assert.deepEqual(events.map((event) => event.eventId).sort(), [first.eventId, replay.eventId, unread.eventId].sort());
   console.log("Opening recovered after a lost reply and restart, and a failed cache write rolled back the MLS read");
   console.log("Three paired nodes kept cover, body, and surface ciphertext in the durable event and outbox records");
   console.log("OpenMLS recovered after node crashes, applied a missed epoch, and denied stale drafts, replay, and removed-device decryption");
-  if (automatic) console.log("The retained node automatically recovered the published removal after both restarts and removed peers could not pull it");
+  if (automatic && !automaticRejoin) console.log("The retained node automatically recovered the published removal after both restarts and removed peers could not pull it");
 } catch (error) {
   for (const device of devices) if (device.logs) console.error(device.id, device.logs);
   throw error;

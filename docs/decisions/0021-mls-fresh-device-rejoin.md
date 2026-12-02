@@ -4,6 +4,8 @@ English | [中文](0021-mls-fresh-device-rejoin.zh.md)
 
 Accepted for the three-device MLS experiment after its supported removal.
 
+ADR 0024 adds the opt-in automatic rejoin and removal history profile. [Automatic rejoin](0024-automatic-mls-rejoin.md)
+
 ## Decision
 
 At signed roster sequence 3, the authority can add the previously removed principal under a fresh device ID and a preprovisioned Ed25519 key that differs from every bootstrap device key. Keep the bootstrap public keys in the profile for this check. The old device stays outside the active roster and uses the same access checks as any removed device.

@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import {
   applyCommit,
+  applyCommits,
   createGroupState,
   DEFAULT_MAX_COMMIT_BYTES,
   MAX_ACTIVE_PRINCIPALS,
@@ -31,6 +32,7 @@ export interface GroupProfile {
   readonly membershipSourcePeerId?: string;
   readonly mlsCoordinatorDeviceId?: string;
   readonly mlsRemovalCatchup?: boolean;
+  readonly mlsRejoinCatchup?: boolean;
 }
 
 interface Membership {
@@ -40,6 +42,7 @@ interface Membership {
   readonly sourcePeerId?: string;
   readonly mlsCoordinatorDeviceId?: string;
   readonly mlsRemovalCatchup: boolean;
+  readonly mlsRejoinCatchup: boolean;
 }
 
 export interface MembershipCursor {
@@ -57,6 +60,12 @@ interface GroupScope {
 export interface MlsRemoval extends GroupScope {
   parentHash: string;
   coordinator: string;
+}
+
+export interface MlsRejoin extends GroupScope {
+  parentHash: string;
+  coordinator: string;
+  deviceId: string;
 }
 
 type DeliveryRoster = { local: SignerIdentity; recipients: readonly SignerIdentity[]; scope: GroupScope };
@@ -118,6 +127,10 @@ export function readGroupProfiles(path: string): GroupProfile[] {
     if (mlsRemovalCatchup !== undefined && (typeof mlsRemovalCatchup !== "boolean" || (mlsRemovalCatchup && coordinator === undefined))) {
       throw new TypeError("MLS removal catch-up requires a configured coordinator");
     }
+    const mlsRejoinCatchup = value.mlsRejoinCatchup;
+    if (mlsRejoinCatchup !== undefined && (typeof mlsRejoinCatchup !== "boolean" || (mlsRejoinCatchup && !mlsRemovalCatchup))) {
+      throw new TypeError("MLS rejoin catch-up requires removal catch-up");
+    }
     return {
       groupId: value.groupId,
       authority: { principalId: authority.principalId, deviceId: authority.deviceId },
@@ -126,6 +139,7 @@ export function readGroupProfiles(path: string): GroupProfile[] {
       ...(source === undefined ? {} : { membershipSourcePeerId: source }),
       ...(coordinator === undefined ? {} : { mlsCoordinatorDeviceId: coordinator }),
       ...(mlsRemovalCatchup === undefined ? {} : { mlsRemovalCatchup }),
+      ...(mlsRejoinCatchup === undefined ? {} : { mlsRejoinCatchup }),
     };
   });
 }
@@ -247,6 +261,7 @@ export class GroupMemberships {
     const sourcePeerId = profile.membershipSourcePeerId;
     this.groups.set(profile.groupId, {
       state, verifyCommit, deviceKeys: profile.deviceKeys, mlsRemovalCatchup: profile.mlsRemovalCatchup === true,
+      mlsRejoinCatchup: profile.mlsRemovalCatchup === true && profile.mlsRejoinCatchup === true,
       ...(sourcePeerId === undefined ? {} : { sourcePeerId }),
       ...(coordinator === undefined ? {} : { mlsCoordinatorDeviceId: coordinator }),
     });
@@ -304,14 +319,30 @@ export class GroupMemberships {
     return group;
   }
 
+  private removalState(group: Membership): GroupState | null {
+    const { state, verifyCommit } = group;
+    if (!group.mlsRemovalCatchup || state.blocked) return null;
+    if (state.sequence === 2) return state;
+    if (!group.mlsRejoinCatchup || this.rejoinDeviceId(state, group.deviceKeys) === null) return null;
+    const commits = state.accepted.slice(0, 2).map(({ commit }) => commit);
+    return applyCommits(createGroupState(state), commits, { verifyCommit }).state;
+  }
+
   mlsRemoval(groupId: string, localNodeId: string): MlsRemoval | null {
-    const { state, mlsRemovalCatchup, mlsCoordinatorDeviceId: coordinator } = this.require(groupId);
-    if (!mlsRemovalCatchup || coordinator === undefined || state.blocked || state.sequence !== 2 || state.members.length !== 2) return null;
-    if (![localNodeId, coordinator].every((id) => state.members.some((member) => member.deviceId === id))) return null;
+    return this.signedRemoval(this.require(groupId), localNodeId)?.scope ?? null;
+  }
+
+  private signedRemoval(group: Membership, localNodeId: string): { state: GroupState; scope: MlsRemoval } | null {
+    const coordinator = group.mlsCoordinatorDeviceId;
+    const state = this.removalState(group);
+    if (coordinator === undefined || state?.sequence !== 2 || state.members.length !== 2) return null;
+    if (![localNodeId, coordinator].every((id) => [state, group.state].every((roster) =>
+      roster.members.some((member) => member.deviceId === id)))) return null;
     const commit = state.accepted[1]?.commit;
     if (!commit || commit.commitHash !== state.headHash || commit.parentHash === null
         || commit.operations.length !== 1 || commit.operations[0]?.kind !== "remove") return null;
-    return { groupId, sequence: commit.sequence, headHash: commit.commitHash, parentHash: commit.parentHash, coordinator };
+    const { groupId, sequence, parentHash, commitHash: headHash } = commit;
+    return { state, scope: { groupId, sequence, headHash, parentHash, coordinator } };
   }
 
   authorizeMlsRemoval(value: unknown, localNodeId: string, peerId: string): MlsRemoval {
@@ -320,11 +351,34 @@ export class GroupMemberships {
     if (!group.mlsRemovalCatchup || group.mlsCoordinatorDeviceId !== localNodeId || peerId === localNodeId) {
       throw new StoreError("GROUP_NOT_AVAILABLE", "MLS removal is unavailable to this peer", 404);
     }
-    const removal = this.mlsRemoval(groupId, localNodeId);
+    const removal = this.mlsRemoval(groupId, peerId);
     if (!removal || removal.sequence !== sequence || removal.headHash !== headHash) {
-      throw new StoreError("MLS_REMOVAL_UNAVAILABLE", "MLS removal requires the current signed removal head", 409);
+      throw new StoreError("MLS_REMOVAL_UNAVAILABLE", "MLS removal requires the signed removal head of a retained device", 409);
     }
     return removal;
+  }
+
+  mlsRejoin(groupId: string, localNodeId: string): MlsRejoin | null {
+    const { state, mlsRejoinCatchup, deviceKeys, mlsCoordinatorDeviceId: coordinator } = this.require(groupId);
+    if (!mlsRejoinCatchup || state.blocked || coordinator === undefined
+      || ![localNodeId, coordinator].every((id) => state.members.some((member) => member.deviceId === id))) return null;
+    const deviceId = this.rejoinDeviceId(state, deviceKeys);
+    const parentHash = state.accepted[2]?.commit.parentHash;
+    if (deviceId === null || !parentHash || !state.headHash) return null;
+    return { groupId, sequence: state.sequence, headHash: state.headHash, parentHash, coordinator, deviceId };
+  }
+
+  authorizeMlsRejoin(value: unknown, localNodeId: string, peerId: string): MlsRejoin {
+    const { groupId, sequence, headHash } = parseMembershipCursor(value);
+    const group = this.authorizeHistory(groupId, localNodeId, peerId);
+    if (!group.mlsRejoinCatchup || group.mlsCoordinatorDeviceId !== localNodeId || peerId === localNodeId) {
+      throw new StoreError("GROUP_NOT_AVAILABLE", "MLS rejoin is unavailable to this peer", 404);
+    }
+    const rejoin = this.mlsRejoin(groupId, peerId);
+    if (!rejoin || rejoin.sequence !== sequence || rejoin.headHash !== headHash) {
+      throw new StoreError("MLS_REJOIN_UNAVAILABLE", "MLS rejoin requires the current signed addition head", 409);
+    }
+    return rejoin;
   }
 
   applyPage(requested: MembershipCursor, value: unknown): void {
@@ -374,6 +428,10 @@ export class GroupMemberships {
 
   deliveryRoster(groupId: unknown, localNodeId: string): DeliveryRoster {
     const { state, deviceKeys } = this.require(groupId);
+    return this.roster(state, localNodeId, deviceKeys);
+  }
+
+  private roster(state: GroupState, localNodeId: string, deviceKeys: ReadonlyMap<string, KeyObject>): DeliveryRoster {
     if (state.blocked) throw new StoreError("GROUP_MEMBERSHIP_BLOCKED", "group membership is blocked by a conflict", 409);
     if (state.headHash === null) throw new StoreError("GROUP_HEAD_REQUIRED", "group needs a signed membership head", 409);
     const local = state.members.find((member) => member.deviceId === localNodeId);
@@ -395,12 +453,17 @@ export class GroupMemberships {
     };
   }
 
-  mlsRoster(groupId: unknown, localNodeId: string, headHash: unknown) {
-    const { state, mlsCoordinatorDeviceId: coordinator, deviceKeys } = this.require(groupId);
+  mlsRoster(groupId: unknown, localNodeId: string, headHash: unknown, removal = false) {
+    const group = this.require(groupId);
+    const { mlsCoordinatorDeviceId: coordinator, deviceKeys } = group;
     if (coordinator === undefined) throw new StoreError("MLS_NOT_CONFIGURED", "group has no MLS coordinator", 404);
-    const roster = this.deliveryRoster(groupId, localNodeId);
+    const state = removal ? this.signedRemoval(group, localNodeId)?.state : group.state;
+    if (!state) {
+      throw new StoreError("MLS_REMOVAL_UNAVAILABLE", "MLS removal requires a retained device", 409);
+    }
+    const roster = this.roster(state, localNodeId, deviceKeys);
     const active = [roster.local, ...roster.recipients];
-    if (roster.scope.headHash !== headHash) throw new StoreError("GROUP_HEAD_MISMATCH", "MLS request needs the current signed head", 409);
+    if (roster.scope.headHash !== headHash) throw new StoreError("GROUP_HEAD_MISMATCH", "MLS request needs the applicable signed head", 409);
     if (active.length > 3 || !active.some((member) => member.deviceId === coordinator)) {
       throw new StoreError("MLS_ROSTER_UNSUPPORTED", "MLS experiment requires two or three active devices including the coordinator", 409);
     }
