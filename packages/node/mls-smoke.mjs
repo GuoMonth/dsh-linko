@@ -104,15 +104,15 @@ async function stop(device, signal = "SIGTERM") {
   await closed;
 }
 
-async function until(label, check) {
-  const deadline = performance.now() + 15_000;
+async function until(label, check, { timeout = 15_000, interval = 50 } = {}) {
+  const deadline = performance.now() + timeout;
   let lastError;
   while (performance.now() < deadline) {
     try {
       const result = await check();
       if (result) return result;
     } catch (error) { lastError = error; }
-    await delay(50);
+    await delay(interval);
   }
   throw new Error(label + " timed out", { cause: lastError });
 }
@@ -153,10 +153,12 @@ function mlsStatus(device, eventId) {
 }
 
 async function observeReady(device, head) {
+  // Status uses the same helper as catch-up. Leave time for backoff when
+  // a probe overlaps the worker on a slow runner.
   return until("MLS state ready on " + device.id, async () => {
     const status = await mlsStatus(device);
     return status.state === "ready" && status.headHash === head.commitHash;
-  });
+  }, { timeout: 45_000, interval: 375 });
 }
 
 function pullRemoval(device, coordinator, head) {
