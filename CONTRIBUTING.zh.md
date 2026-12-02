@@ -27,7 +27,7 @@ Linko 处于早期的规格驱动阶段。设计评审本身就是贡献，不�
 通过 rustup 安装 Rust，用 `rustup update stable` 更新。`rust-toolchain.toml` 选择 stable 并包含 Rustfmt 与 Clippy。提交 Cargo 锁文件，构建和测试使用 `--locked`。 [Rustup 工具链](https://rust-lang.github.io/rustup/concepts/toolchains.html)
 
 - 运行 `pnpm node:discovery:build` 构建原生发现辅助进程。修改后运行 `cargo fmt --check --manifest-path native/discovery/Cargo.toml`、`cargo clippy --locked --manifest-path native/discovery/Cargo.toml --all-targets -- -D warnings` 和 `cargo test --locked --manifest-path native/discovery/Cargo.toml`。
-- 运行 `pnpm group:mls-prototype` 验证离线 OpenMLS 实验。各 Rust crate 分别管理锁文件。
+- 运行 `pnpm group:mls-prototype` 验证离线 OpenMLS，运行 `pnpm node:mls-smoke` 验证三节点可重启实验。后者需要用于内置 SQLite 的 C 编译器，以及用于测试证书的 OpenSSL。各 Rust crate 分别管理锁文件。
 - 在 Linux 上运行 Docker 发现测试前，先安装对应的 musl 目标。x64 使用 `rustup target add x86_64-unknown-linux-musl`，arm64 使用 `rustup target add aarch64-unknown-linux-musl`，然后运行 `pnpm node:discovery-smoke`。
 
 ## 编程规范

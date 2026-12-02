@@ -75,3 +75,9 @@ Before transport implementation, specify numeric connection, queue, batch, retry
 The intended deployment envelope remains up to 20,000 participants, as requested. This is a design constraint, not supported capacity: no full mesh or network-wide payload broadcast. Release claims require incremental 100/1,000/10,000/20,000 simulated discovery tests plus representative physical LAN/Wi-Fi evidence. Group traffic is tested separately.
 
 Acceptance traces cover ordinary TCP, disabled mDNS, IP change, sleeping devices, firewall rejection, half-open sessions, reconnect storms, response loss, old cursors, missing bodies, and restart recovery. A working two-node direct connection is the first gate.
+
+## Paired transport acceptance
+
+Run `pnpm node:peer-recovery-smoke` for the repeatable two-process test. A loopback TCP proxy cuts established peer connections and rejects new connections while the receiver's admin API stays available. The sender records `retry_wait`. Reopening the proxy lets the sender confirm and the receiver fetch one event from its saved cursor.
+
+For field acceptance, pair two physical devices and record a receiver checkpoint from `GET /v1/sync`. Repeat the test separately with the peer port blocked by the deployment firewall, with Wi-Fi client isolation, and with the receiver asleep. After restoring reachability, check confirmation through `GET /v1/outbox?eventId=…` and resume from the saved cursor. Record device and network setup, time to retry and confirm, event IDs, and any duplicate inbox entries or action decisions.

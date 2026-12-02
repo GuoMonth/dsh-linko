@@ -42,6 +42,7 @@ Paired WSS and HTTPS recovery landed on main. Automated two-node acceptance pass
 
 - `pnpm test` runs the paired TLS fixtures. They cover live delivery in both directions, certificate and bearer rejection, the in-flight limit, oversized messages, heartbeat loss, reconnect backoff, HTTPS-only peers, stalled TLS, and lost receipts that recover without duplicate inbox items or action decisions.
 - `pnpm node:recovery-smoke` exercises forced restart over HTTPS. `pnpm node:peer-recovery-smoke` runs the WSS profile in two real processes and exercises crashes before receive and after durable commit, cursor catch-up, and a configured endpoint change without discovery.
+- The WSS fixture also cuts and restores the peer TCP path while the receiver stays running. It checks retry state, confirmation, and a single entry from the saved cursor. [Paired transport acceptance](docs/specs/0003-lan-sync-and-transport.md#paired-transport-acceptance)
 
 ### Remaining field acceptance
 
@@ -60,7 +61,7 @@ Acceptance evidence comes from `pnpm test`, `pnpm contract:smoke`, `pnpm bridge:
 
 ## Phase 4a — Groups over the event log
 
-The two-device prototype and per-recipient three-node delivery landed on main. Phase 4a is in progress. [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [PR #6](https://github.com/GuoMonth/dsh-linko/pull/6) · [Main branch CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46607481387)
+The two-device prototype, per-recipient three-node delivery, and signed membership catch-up landed on main. Phase 4a is in progress. [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [PR #6](https://github.com/GuoMonth/dsh-linko/pull/6) · [PR #7](https://github.com/GuoMonth/dsh-linko/pull/7)
 
 ### Implemented and verified
 
@@ -83,11 +84,11 @@ The two-device prototype and per-recipient three-node delivery landed on main. P
 
 The offline experiment uses OpenMLS 0.9.2 to exercise serialized Welcome, missed epoch commits, removal, rejection of old-epoch messages, and rejoin with fresh keys. [Offline experiment](experiments/mls-offline/README.md)
 
-- Evaluate an established asynchronous group protocol, with MLS as a candidate.
-- Define epoch commits, offline catch-up, stale-sender behavior, removal, rejoin, backup, and user-visible key recovery before integration.
-- Keep transport encryption and message-layer E2EE language separate.
+- The opt-in node experiment uses the same OpenMLS version and its SQLite storage provider. `pnpm node:mls-smoke` verifies three paired nodes, forced restart, signed removal, delayed epoch application, and ciphertext in the event store and outbox. [ADR 0017](docs/decisions/0017-restartable-mls-experiment.md)
+- Define automatic control delivery, retained history and recovery, in-node rejoin, protected key storage and backup, and user-visible recovery before release.
+- Verify that a relay stores only ciphertext and that the client exposes recovery and unavailability states.
 
-Exit evidence: group content is not claimed as E2EE until key lifecycle, removal, offline recovery, and relay ciphertext tests pass.
+Release requires passing key lifecycle, removal, offline recovery, and relay ciphertext tests.
 
 ## Phase 5 — Discovery and bounded exchange
 

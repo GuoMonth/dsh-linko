@@ -6,6 +6,7 @@ import { hasGroupScope } from "./group-membership.js";
 import type { LanDiscovery } from "./discovery.js";
 import { LiveHub } from "./live.js";
 import { startMembershipCatchup } from "./membership-catchup.js";
+import type { MlsRuntime } from "./mls-runtime.js";
 import { attachPeerLive, PeerLiveSender } from "./peer-live.js";
 import { authenticatePeer, createPeerDelivery, deliverOverHttps, DIRECT_DELIVERY_PATH, GROUP_COMMITS_PATH, GROUP_DELIVERY_PATH, peerReceiptDelayMs, readJsonBody as readBody, record } from "./peer-transport.js";
 
@@ -20,6 +21,7 @@ export interface NodeServerOptions extends NodeStoreOptions {
   websocket?: boolean;
   peerWss?: boolean;
   discovery?: LanDiscovery | undefined;
+  mls?: MlsRuntime | undefined;
 }
 
 function json(res: ServerResponse, status: number, value: unknown, origin?: string, allowedOrigins: readonly string[] = []): void {
@@ -75,7 +77,7 @@ function mutationContentType(req: IncomingMessage): void {
   if (mediaType.trim().toLowerCase() !== "application/json") throw new StoreError("INVALID_CONTENT_TYPE", "mutations require application/json", 415);
 }
 
-async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore, allowedOrigins: readonly string[], peerOnly: boolean, liveHub?: LiveHub, discovery?: LanDiscovery): Promise<void> {
+async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore, allowedOrigins: readonly string[], peerOnly: boolean, liveHub?: LiveHub, discovery?: LanDiscovery, mls?: MlsRuntime): Promise<void> {
   if (peerOnly) {
     const path = req.url?.split("?", 1)[0];
     if (req.method !== "POST" || (path !== DIRECT_DELIVERY_PATH && path !== GROUP_DELIVERY_PATH && path !== GROUP_COMMITS_PATH)) {
@@ -139,6 +141,11 @@ async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore
   if (req.method === "GET" && url.pathname === "/v1/inbox") { json(res, 200, { events: store.inbox(queryLimit(url)).map((item) => wireEvent(item, store)) }, origin, allowedOrigins); return; }
   if (req.method === "GET" && url.pathname.startsWith("/v1/inbox/")) { const eventId = decodeURIComponent(url.pathname.slice("/v1/inbox/".length)); json(res, 200, wireEvent(store.getItem(eventId), store), origin, allowedOrigins); return; }
   if (req.method === "POST") mutationContentType(req);
+  if (req.method === "POST" && url.pathname === "/v1/groups/mls") {
+    if (!mls) throw new StoreError("MLS_NOT_CONFIGURED", "local MLS helper is disabled", 404);
+    const result = await mls.run(store, jsonBody(await readBody(req, 192 * 1024)));
+    json(res, 200, result, origin, allowedOrigins); return;
+  }
   if (req.method === "POST" && url.pathname === "/v1/groups/membership") {
     const result = store.groups.import(await readBody(req));
     const status = result.kind === "rejected" || result.kind === "quarantined" ? 409 : result.kind === "pending" ? 202 : 200;
@@ -235,7 +242,7 @@ export function createNodeServer(options: NodeServerOptions = {}): Server {
   const store = options.store ?? new NodeStore(options);
   const allowedOrigins = options.allowedOrigins ?? (process.env.LINKO_ALLOWED_ORIGINS?.split(",").map((value) => value.trim()).filter(Boolean) ?? ["http://127.0.0.1:4173", "http://localhost:4173"]);
   const liveHub = options.websocket === false ? undefined : new LiveHub({ allowedOrigins, hostAllowed: localHostAllowed, nodeInfo: () => ({ nodeId: store.nodeId, logEpoch: store.logEpoch }) });
-  const server = createServer((req, res) => { route(req, res, store, allowedOrigins, false, liveHub, options.discovery).catch((error: unknown) => errorResponse(res, error, typeof req.headers.origin === "string" ? req.headers.origin : undefined, allowedOrigins)); });
+  const server = createServer((req, res) => { route(req, res, store, allowedOrigins, false, liveHub, options.discovery, options.mls).catch((error: unknown) => errorResponse(res, error, typeof req.headers.origin === "string" ? req.headers.origin : undefined, allowedOrigins)); });
   liveHub?.attach(server);
   const unsubscribe = liveHub ? store.onCommit(() => liveHub.notify()) : () => {};
   const stopDelivery = startDeliveryWorker(store, options.peerWss !== false);

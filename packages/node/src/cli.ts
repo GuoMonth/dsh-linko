@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { readGroupProfiles, readGroupSigningKey } from "./group-membership.js";
+import { MlsRuntime } from "./mls-runtime.js";
 import { createNodeServer, createPeerServer } from "./server.js";
 import { NodeStore, readActionGrants, readPeerConfig } from "./store.js";
 
@@ -16,6 +17,12 @@ const peers = process.env.LINKO_PEERS_FILE ? readPeerConfig(process.env.LINKO_PE
 const actionGrants = process.env.LINKO_ACTION_POLICY_FILE ? readActionGrants(process.env.LINKO_ACTION_POLICY_FILE) : [];
 const groupProfiles = process.env.LINKO_GROUPS_FILE ? readGroupProfiles(process.env.LINKO_GROUPS_FILE) : [];
 const groupSigningKey = process.env.LINKO_GROUP_SIGNING_KEY ? readGroupSigningKey(process.env.LINKO_GROUP_SIGNING_KEY) : undefined;
+const mlsHelper = process.env.LINKO_MLS_HELPER;
+const mlsDirectory = process.env.LINKO_MLS_STATE_DIR;
+if (Boolean(mlsHelper) !== Boolean(mlsDirectory)) {
+  throw new Error("LINKO_MLS_HELPER and LINKO_MLS_STATE_DIR must be provided together");
+}
+const mls = mlsHelper && mlsDirectory ? new MlsRuntime(mlsHelper, mlsDirectory, groupSigningKey) : undefined;
 const store = new NodeStore({ peers, actionGrants, groupProfiles, groupSigningKey });
 const peerWss = process.env.LINKO_PEER_WSS !== "0";
 const keyPath = process.env.LINKO_TLS_KEY;
@@ -29,7 +36,7 @@ const discovery = discoverySetting === undefined ? undefined : await import("./d
   }
   return new LanDiscovery(link, process.env.LINKO_DISCOVERY_HELPER);
 });
-const localServer = createNodeServer({ store, peerWss, discovery });
+const localServer = createNodeServer({ store, peerWss, discovery, mls });
 const peerServer = keyPath && certPath ? createPeerServer({ store, peerWss, tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) } }) : null;
 
 let closed = false;

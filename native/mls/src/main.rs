@@ -1,0 +1,520 @@
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use openmls::prelude::*;
+use openmls_basic_credential::SignatureKeyPair;
+use openmls_rust_crypto::RustCrypto;
+use openmls_sqlite_storage::{Codec, SqliteStorageProvider};
+use openmls_traits::OpenMlsProvider;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    env,
+    fs::OpenOptions,
+    io::{self, Read},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    time::Duration,
+};
+use tls_codec::Deserialize as TlsDeserialize;
+
+const SUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+const MAX_INPUT: u64 = 512 * 1024;
+const MAX_CONTENT: usize = 64 * 1024;
+type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Default)]
+struct JsonCodec;
+impl Codec for JsonCodec {
+    type Error = serde_json::Error;
+
+    fn to_vec<T: Serialize>(value: &T) -> std::result::Result<Vec<u8>, Self::Error> {
+        serde_json::to_vec(value)
+    }
+
+    fn from_slice<T: DeserializeOwned>(slice: &[u8]) -> std::result::Result<T, Self::Error> {
+        serde_json::from_slice(slice)
+    }
+}
+
+struct Provider<'db> {
+    db: &'db Connection,
+    crypto: RustCrypto,
+    storage: SqliteStorageProvider<JsonCodec, &'db Connection>,
+}
+
+impl<'db> OpenMlsProvider for Provider<'db> {
+    type CryptoProvider = RustCrypto;
+    type RandProvider = RustCrypto;
+    type StorageProvider = SqliteStorageProvider<JsonCodec, &'db Connection>;
+
+    fn storage(&self) -> &Self::StorageProvider {
+        &self.storage
+    }
+    fn crypto(&self) -> &Self::CryptoProvider {
+        &self.crypto
+    }
+    fn rand(&self) -> &Self::RandProvider {
+        &self.crypto
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Request {
+    group_id: String,
+    sequence: u64,
+    head_hash: String,
+    coordinator: String,
+    device_id: String,
+    signing_seed: String,
+    members: Vec<DeviceKey>,
+    #[serde(flatten)]
+    command: Command,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceKey {
+    device_id: String,
+    public_key: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+enum Command {
+    KeyPackage,
+    Create { packages: Vec<String> },
+    Join { welcome: String },
+    Remove,
+    Apply { commit: String },
+    Encrypt { content: Value },
+    Open { sender: String, ciphertext: String },
+}
+
+struct Epoch {
+    sequence: u64,
+    head_hash: String,
+    input: String,
+    output: String,
+}
+
+fn wire(value: &str) -> Result<MlsMessageIn> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(value)
+        .map_err(|_| "invalid_mls_message")?;
+    MlsMessageIn::tls_deserialize_exact(bytes).map_err(|_| "invalid_mls_message")
+}
+
+fn encode(message: MlsMessageOut) -> Result<String> {
+    Ok(URL_SAFE_NO_PAD.encode(message.to_bytes().map_err(|_| "serialization_failed")?))
+}
+
+fn config() -> MlsGroupCreateConfig {
+    MlsGroupCreateConfig::builder()
+        .ciphersuite(SUITE)
+        .use_ratchet_tree_extension(true)
+        .max_past_epochs(0)
+        .build()
+}
+
+impl Request {
+    fn group(&self) -> GroupId {
+        GroupId::from_slice(self.group_id.as_bytes())
+    }
+
+    fn matches_key(&self, id: &[u8], key: &[u8]) -> bool {
+        self.members.iter().any(|member| {
+            id == member.device_id.as_bytes() && URL_SAFE_NO_PAD.encode(key) == member.public_key
+        })
+    }
+
+    fn check_roster(&self, members: impl Iterator<Item = Member>) -> Result<()> {
+        let mut count = 0;
+        let mut identities = std::collections::BTreeSet::new();
+        for member in members {
+            let id = member.credential.serialized_content();
+            if member.credential.credential_type() != CredentialType::Basic
+                || !self.matches_key(id, &member.signature_key)
+                || !identities.insert(id.to_vec())
+            {
+                return Err("roster_mismatch");
+            }
+            count += 1;
+        }
+        if count == self.members.len() {
+            Ok(())
+        } else {
+            Err("roster_mismatch")
+        }
+    }
+
+    fn load(&self, provider: &Provider) -> Result<MlsGroup> {
+        MlsGroup::load(provider.storage(), &self.group())
+            .map_err(|_| "storage_failed")?
+            .filter(MlsGroup::is_active)
+            .ok_or("state_required")
+    }
+
+    fn key_package(
+        &self,
+        provider: &Provider,
+        signer: &SignatureKeyPair,
+        credential: CredentialWithKey,
+    ) -> Result<Value> {
+        let db = provider.db;
+        if self.sequence != 1 || self.device_id == self.coordinator || self.epoch(db)?.is_some() {
+            return Err("bootstrap_required");
+        }
+        if let Some(package) = db
+            .query_row(
+                "SELECT package FROM pending_key_packages WHERE group_id = ?1",
+                [&self.group_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|_| "storage_failed")?
+        {
+            return Ok(json!({ "keyPackage": package }));
+        }
+        let bundle = KeyPackage::builder()
+            .build(SUITE, provider, signer, credential)
+            .map_err(|_| "key_package_failed")?;
+        let package = encode(bundle.key_package().clone().into())?;
+        db.execute(
+            "INSERT INTO pending_key_packages VALUES (?1, ?2)",
+            [&self.group_id, &package],
+        )
+        .map_err(|_| "storage_failed")?;
+        Ok(json!({ "keyPackage": package }))
+    }
+
+    fn epoch(&self, db: &Connection) -> Result<Option<Epoch>> {
+        db.query_row(
+            "SELECT sequence, head_hash, input, output FROM roster_epochs WHERE group_id = ?1",
+            [&self.group_id],
+            |row| {
+                Ok(Epoch {
+                    sequence: row.get(0)?,
+                    head_hash: row.get(1)?,
+                    input: row.get(2)?,
+                    output: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|_| "storage_failed")
+    }
+
+    fn save_epoch(&self, db: &Connection, response: Value) -> Result<Value> {
+        db.execute(
+            "INSERT INTO roster_epochs VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(group_id) DO UPDATE SET sequence = excluded.sequence, head_hash = excluded.head_hash,
+             input = excluded.input, output = excluded.output",
+            rusqlite::params![self.group_id, self.sequence, self.head_hash, self.control_input()?, response.to_string()],
+        ).map_err(|_| "storage_failed")?;
+        Ok(response)
+    }
+
+    fn create(
+        &self,
+        provider: &Provider,
+        signer: &SignatureKeyPair,
+        credential: CredentialWithKey,
+        packages: &[String],
+    ) -> Result<Value> {
+        let db = provider.db;
+        if self.device_id != self.coordinator || self.sequence != 1 {
+            return Err("coordinator_or_bootstrap_required");
+        }
+        if let Some(epoch) = self.epoch(db)? {
+            return self.repeat_epoch(&epoch);
+        }
+        if packages.len() + 1 != self.members.len() {
+            return Err("roster_mismatch");
+        }
+        let mut verified = Vec::with_capacity(packages.len());
+        for package in packages {
+            let MlsMessageBodyIn::KeyPackage(package) = wire(package)?.extract() else {
+                return Err("invalid_mls_message");
+            };
+            verified.push(
+                package
+                    .validate(provider.crypto(), ProtocolVersion::Mls10)
+                    .map_err(|_| "invalid_key_package")?,
+            );
+        }
+        let mut group =
+            MlsGroup::new_with_group_id(provider, signer, &config(), self.group(), credential)
+                .map_err(|_| "create_failed")?;
+        let (_, welcome, _) = group
+            .add_members(provider, signer, &verified)
+            .map_err(|_| "add_failed")?;
+        group
+            .merge_pending_commit(provider)
+            .map_err(|_| "commit_failed")?;
+        self.check_roster(group.members())?;
+        self.save_epoch(db, json!({ "welcome": encode(welcome)? }))
+    }
+
+    fn join(&self, provider: &Provider, welcome: &str) -> Result<Value> {
+        let db = provider.db;
+        if let Some(epoch) = self.epoch(db)? {
+            return self.repeat_epoch(&epoch);
+        }
+        let MlsMessageBodyIn::Welcome(welcome) = wire(welcome)?.extract() else {
+            return Err("invalid_mls_message");
+        };
+        let staged =
+            StagedWelcome::new_from_welcome(provider, config().join_config(), welcome, None)
+                .map_err(|_| "welcome_rejected")?;
+        let sender = staged.welcome_sender().map_err(|_| "welcome_rejected")?;
+        let own = staged.own_leaf_node().ok_or("welcome_rejected")?;
+        if staged.group_context().group_id() != &self.group()
+            || staged.group_context().epoch().as_u64() != self.sequence
+            || sender.credential().serialized_content() != self.coordinator.as_bytes()
+            || !self.matches_key(
+                self.coordinator.as_bytes(),
+                sender.signature_key().as_slice(),
+            )
+            || own.credential().serialized_content() != self.device_id.as_bytes()
+            || !self.matches_key(self.device_id.as_bytes(), own.signature_key().as_slice())
+        {
+            return Err("welcome_rejected");
+        }
+        self.check_roster(staged.members())?;
+        staged
+            .into_group(provider)
+            .map_err(|_| "welcome_rejected")?;
+        db.execute(
+            "DELETE FROM pending_key_packages WHERE group_id = ?1",
+            [&self.group_id],
+        )
+        .map_err(|_| "storage_failed")?;
+        self.save_epoch(db, json!({ "epoch": self.sequence }))
+    }
+
+    fn control_input(&self) -> Result<String> {
+        serde_json::to_string(&self.command).map_err(|_| "serialization_failed")
+    }
+
+    fn repeat_epoch(&self, epoch: &Epoch) -> Result<Value> {
+        if epoch.sequence != self.sequence || epoch.head_hash != self.head_hash {
+            return Err("epoch_mismatch");
+        }
+        if epoch.input != self.control_input()? {
+            return Err("epoch_control_conflict");
+        }
+        serde_json::from_str(&epoch.output).map_err(|_| "storage_failed")
+    }
+
+    fn advance(
+        &self,
+        provider: &Provider,
+        signer: &SignatureKeyPair,
+        incoming: Option<&str>,
+    ) -> Result<Value> {
+        let db = provider.db;
+        let epoch = self.epoch(db)?.ok_or("state_required")?;
+        if incoming.is_none() && self.device_id != self.coordinator {
+            return Err("coordinator_required");
+        }
+        if epoch.sequence == self.sequence {
+            return self.repeat_epoch(&epoch);
+        }
+        if epoch.sequence.checked_add(1) != Some(self.sequence) {
+            return Err("epoch_mismatch");
+        }
+        let mut group = self.load(provider)?;
+        if group.epoch().as_u64() != epoch.sequence {
+            return Err("epoch_mismatch");
+        }
+        let response = if let Some(commit) = incoming {
+            let protocol = wire(commit)?
+                .try_into_protocol_message()
+                .map_err(|_| "invalid_mls_message")?;
+            let processed = group
+                .process_message(provider, protocol)
+                .map_err(|_| "commit_rejected")?;
+            if processed.credential().serialized_content() != self.coordinator.as_bytes()
+                || processed.aad() != self.head_hash.as_bytes()
+            {
+                return Err("commit_rejected");
+            }
+            let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content()
+            else {
+                return Err("commit_rejected");
+            };
+            group
+                .merge_staged_commit(provider, *staged)
+                .map_err(|_| "commit_rejected")?;
+            json!({ "epoch": self.sequence })
+        } else {
+            let removed: Vec<_> = group
+                .members()
+                .filter(|member| {
+                    !self.matches_key(
+                        member.credential.serialized_content(),
+                        &member.signature_key,
+                    )
+                })
+                .map(|member| member.index)
+                .collect();
+            if removed.is_empty() {
+                return Err("removal_required");
+            }
+            group.set_aad(self.head_hash.as_bytes().to_vec());
+            let (commit, welcome, _) = group
+                .remove_members(provider, signer, &removed)
+                .map_err(|_| "commit_failed")?;
+            if welcome.is_some() {
+                return Err("unexpected_welcome");
+            }
+            group
+                .merge_pending_commit(provider)
+                .map_err(|_| "commit_failed")?;
+            json!({ "commit": encode(commit)? })
+        };
+        self.check_roster(group.members())?;
+        self.save_epoch(db, response)
+    }
+
+    fn message(&self, provider: &Provider, signer: &SignatureKeyPair) -> Result<Value> {
+        let epoch = self.epoch(provider.db)?.ok_or("state_required")?;
+        let mut group = self.load(provider)?;
+        if epoch.sequence != self.sequence
+            || epoch.head_hash != self.head_hash
+            || group.epoch().as_u64() != self.sequence
+        {
+            return Err("epoch_mismatch");
+        }
+        self.check_roster(group.members())?;
+        match &self.command {
+            Command::Encrypt { content } => {
+                let payload = serde_json::to_vec(content).map_err(|_| "invalid_content")?;
+                if payload.len() > MAX_CONTENT {
+                    return Err("content_too_large");
+                }
+                group.set_aad(self.head_hash.as_bytes().to_vec());
+                let message = group
+                    .create_message(provider, signer, &payload)
+                    .map_err(|_| "encryption_failed")?;
+                Ok(json!({ "ciphertext": encode(message)? }))
+            }
+            Command::Open { sender, ciphertext } => {
+                let protocol = wire(ciphertext)?
+                    .try_into_protocol_message()
+                    .map_err(|_| "invalid_mls_message")?;
+                if protocol.wire_format() != WireFormat::PrivateMessage {
+                    return Err("message_rejected");
+                }
+                let processed = group
+                    .process_message(provider, protocol)
+                    .map_err(|_| "message_rejected")?;
+                if processed.credential().serialized_content() != sender.as_bytes()
+                    || processed.aad() != self.head_hash.as_bytes()
+                {
+                    return Err("message_rejected");
+                }
+                let ProcessedMessageContent::ApplicationMessage(message) = processed.into_content()
+                else {
+                    return Err("message_rejected");
+                };
+                let bytes = message.into_bytes();
+                if bytes.len() > MAX_CONTENT {
+                    return Err("content_too_large");
+                }
+                let content =
+                    serde_json::from_slice::<Value>(&bytes).map_err(|_| "invalid_content")?;
+                Ok(json!({ "content": content }))
+            }
+            _ => Err("invalid_operation"),
+        }
+    }
+
+    fn execute(&self, provider: &Provider) -> Result<Value> {
+        if !(2..=3).contains(&self.members.len())
+            || self.sequence == 0
+            || !self
+                .members
+                .iter()
+                .any(|member| member.device_id == self.coordinator)
+        {
+            return Err("invalid_roster");
+        }
+        let local = self
+            .members
+            .iter()
+            .find(|member| member.device_id == self.device_id)
+            .ok_or("invalid_roster")?;
+        let public = URL_SAFE_NO_PAD
+            .decode(&local.public_key)
+            .map_err(|_| "invalid_key")?;
+        let private = URL_SAFE_NO_PAD
+            .decode(&self.signing_seed)
+            .map_err(|_| "invalid_key")?;
+        if public.len() != 32 || private.len() != 32 {
+            return Err("invalid_key");
+        }
+        let signer = SignatureKeyPair::from_raw(SUITE.signature_algorithm(), private, public);
+        let credential = CredentialWithKey {
+            credential: BasicCredential::new(self.device_id.as_bytes().to_vec()).into(),
+            signature_key: signer.to_public_vec().into(),
+        };
+        match &self.command {
+            Command::KeyPackage => self.key_package(provider, &signer, credential),
+            Command::Create { packages } => self.create(provider, &signer, credential, packages),
+            Command::Join { welcome } => self.join(provider, welcome),
+            Command::Remove => self.advance(provider, &signer, None),
+            Command::Apply { commit } => self.advance(provider, &signer, Some(commit)),
+            Command::Encrypt { .. } | Command::Open { .. } => self.message(provider, &signer),
+        }
+    }
+}
+
+fn run() -> Result<Value> {
+    let path = env::args_os().nth(1).ok_or("state_path_required")?;
+    let request: Request =
+        serde_json::from_reader(io::stdin().take(MAX_INPUT)).map_err(|_| "invalid_request")?;
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|_| "storage_failed")?;
+    let metadata = file.metadata().map_err(|_| "storage_failed")?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("private_storage_required");
+    }
+    let mut db = Connection::open(path).map_err(|_| "storage_failed")?;
+    db.busy_timeout(Duration::from_millis(1500))
+        .map_err(|_| "storage_failed")?;
+    db.pragma_update(None, "secure_delete", true)
+        .map_err(|_| "storage_failed")?;
+    SqliteStorageProvider::<JsonCodec, _>::new(&mut db)
+        .run_migrations()
+        .map_err(|_| "storage_failed")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS roster_epochs (
+        group_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, head_hash TEXT NOT NULL,
+        input TEXT NOT NULL, output TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS pending_key_packages (group_id TEXT PRIMARY KEY, package TEXT NOT NULL);")
+        .map_err(|_| "storage_failed")?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| "storage_failed")?;
+    let provider = Provider {
+        db: &tx,
+        crypto: RustCrypto::default(),
+        storage: SqliteStorageProvider::new(&*tx),
+    };
+    let response = request.execute(&provider)?;
+    tx.commit().map_err(|_| "storage_failed")?;
+    Ok(response)
+}
+
+fn main() {
+    let output = match run() {
+        Ok(result) => json!({ "result": result }),
+        Err(code) => json!({ "error": code }),
+    };
+    println!("{output}");
+}

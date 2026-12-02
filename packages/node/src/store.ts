@@ -472,6 +472,7 @@ export class NodeStore {
       const { id: _id, ...payload } = asEnvelope(value, true);
       const unsigned = asEnvelope({ audience: groupId, ...payload, group: roster.scope });
       requireHumanPost(unsigned, roster.local.principalId, groupId, this.clock());
+      this.groups.requireProtection(unsigned, roster.local.principalId);
       const groupSignature = this.groups.signPost(unsigned.id, roster.scope, this.nodeId);
       const { id: _unsignedId, ...post } = unsigned;
       const envelope = asEnvelope({ ...post, groupSignature });

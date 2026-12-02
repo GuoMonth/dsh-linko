@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,6 +37,34 @@ function freePort(host = "127.0.0.1") {
       server.close(() => resolve(address.port));
     });
   });
+}
+async function peerGate(targetPort) {
+  const sockets = new Set();
+  let enabled = true;
+  const server = net.createServer((client) => {
+    if (!enabled) { client.destroy(); return; }
+    const peer = net.connect(targetPort, "127.0.0.1");
+    const close = () => { client.destroy(); peer.destroy(); };
+    for (const socket of [client, peer]) {
+      sockets.add(socket);
+      socket.on("error", close);
+      socket.once("close", () => { sockets.delete(socket); close(); });
+    }
+    client.pipe(peer).pipe(client);
+  });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  return {
+    port: server.address().port,
+    block() {
+      enabled = false;
+      for (const socket of sockets) socket.destroy();
+    },
+    allow() { enabled = true; },
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
 }
 function fingerprint(path) {
   const output = execFileSync("openssl", ["x509", "-in", path, "-noout", "-fingerprint", "-sha256"], { encoding: "utf8" });
@@ -77,25 +106,27 @@ async function waitFor(check, label, timeout = 15000) {
   throw new Error(`${label} timed out${lastError ? `: ${lastError.message}` : ""}`);
 }
 async function request(base, path, options = {}) {
-  const response = await fetch(`${base}${path}`, { ...options, headers: { "content-type": "application/json", ...(options.headers ?? {}) } });
+  const response = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(5000), ...options, headers: { "content-type": "application/json", ...(options.headers ?? {}) } });
   const body = await response.json();
   assert.equal(response.ok, true, `${response.status}: ${JSON.stringify(body)}`);
   return body;
 }
 function stopHard(child) {
-  if (child.exitCode === null && !child.killed) child.kill("SIGKILL");
+  if (child?.exitCode === null && child.signalCode === null && !child.killed) child.kill("SIGKILL");
 }
 async function exited(child) {
-  if (child.exitCode !== null) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
   await new Promise((resolve) => child.once("exit", resolve));
 }
 
 let nodeA;
 let nodeB;
+let networkGate;
 try {
   const certSha256 = makeCertificate();
   const [aPort, bPort, bPeerPort] = await Promise.all([freePort(), freePort(), freePort()]);
-  const peerB = { peerId: "node-b", label: "Node B", endpoint: `https://127.0.0.1:${bPeerPort}`, certSha256, bearerSecret: secret };
+  networkGate = wss ? await peerGate(bPeerPort) : undefined;
+  const peerB = { peerId: "node-b", label: "Node B", endpoint: `https://127.0.0.1:${networkGate?.port ?? bPeerPort}`, certSha256, bearerSecret: secret };
   const peerA = { peerId: "node-a", label: "Node A", endpoint: "https://127.0.0.1:1", certSha256, bearerSecret: secret };
   writePeers(aPeers, peerB);
   writePeers(bPeers, peerA);
@@ -177,6 +208,18 @@ try {
     assert.deepEqual(catchup.events.map((item) => item.eventId), [second.eventId]);
     assert.equal((await request(baseB, "/v1/inbox")).events.length, 3);
 
+    networkGate.block();
+    const blocked = await send("blocked-peer-port");
+    await waitFor(async () => (await outboxItem(blocked.eventId))?.status === "retry_wait", "outbox waits while TCP is blocked");
+    const isolated = await request(baseB, `/v1/sync?cursor=${encodeURIComponent(catchup.nextCursor)}`);
+    assert.deepEqual(isolated.events, []);
+    networkGate.allow();
+    await waitFor(async () => (await outboxItem(blocked.eventId))?.status === "confirmed", "outbox recovers when TCP reopens");
+    const reopened = await request(baseB, `/v1/sync?cursor=${encodeURIComponent(catchup.nextCursor)}`);
+    assert.deepEqual(reopened.events.map((item) => item.eventId), [blocked.eventId]);
+    assert.equal((await request(baseB, "/v1/inbox")).events.filter((item) => item.eventId === blocked.eventId).length, 1);
+    console.log("Peer listener stayed healthy during TCP isolation and REST caught up exactly once when it reopened");
+
     stopHard(nodeA);
     stopHard(nodeB);
     await Promise.all([exited(nodeA), exited(nodeB)]);
@@ -188,7 +231,7 @@ try {
     await waitFor(async () => (await request(baseA, "/v1/health")).nodeId === "node-a", "sender with updated endpoint");
     const moved = await send("moved-endpoint");
     await waitFor(async () => (await outboxItem(moved.eventId))?.status === "confirmed", "delivery to the changed endpoint");
-    const movedCatchup = await request(baseB, `/v1/sync?cursor=${encodeURIComponent(catchup.nextCursor)}`);
+    const movedCatchup = await request(baseB, `/v1/sync?cursor=${encodeURIComponent(reopened.nextCursor)}`);
     assert.deepEqual(movedCatchup.events.map((item) => item.eventId), [moved.eventId]);
     assert.equal(movedCatchup.events[0].originPeerId, "node-a");
   }
@@ -202,5 +245,6 @@ try {
   stopHard(nodeA);
   stopHard(nodeB);
   await Promise.all([nodeA && exited(nodeA), nodeB && exited(nodeB)]);
+  await networkGate?.close();
   rmSync(work, { recursive: true, force: true });
 }

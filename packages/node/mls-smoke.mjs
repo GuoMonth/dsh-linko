@@ -1,0 +1,257 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
+
+const working = mkdtempSync(join(tmpdir(), "linko-mls-smoke-"));
+const helper = join(import.meta.dirname, "../../native/mls/target/debug/linko-mls");
+const groupId = "group:protected-fixture";
+const signer = { principalId: "person:authority", deviceId: "device-authority" };
+const authority = generateKeyPairSync("ed25519");
+const devices = ["a", "b", "c"].map((label) => ({
+  id: "device-" + label, principal: "person:" + label, directory: join(working, label),
+  keys: generateKeyPairSync("ed25519"),
+}));
+const [a, b, c] = devices;
+
+function ownFile(path, value) {
+  writeFileSync(path, value, { mode: 0o600 });
+}
+
+function publicPem(keys) {
+  return keys.publicKey.export({ type: "spki", format: "pem" });
+}
+
+function prepare(device) {
+  mkdirSync(device.directory, { mode: 0o700 });
+  device.state = join(device.directory, "mls");
+  mkdirSync(device.state, { mode: 0o700 });
+  device.db = join(device.directory, "node.sqlite");
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "ed25519", "-nodes", "-days", "1", "-subj", "/CN=" + device.id,
+    "-keyout", join(device.directory, "tls.key"), "-out", join(device.directory, "tls.crt"),
+  ], { stdio: "ignore" });
+  device.pin = new X509Certificate(readFileSync(join(device.directory, "tls.crt"))).fingerprint256;
+  ownFile(join(device.directory, "group.key"), device.keys.privateKey.export({ type: "pkcs8", format: "pem" }));
+  ownFile(join(device.directory, "groups.json"), JSON.stringify({ groups: [{
+    groupId,
+    authority: { ...signer, publicKey: publicPem(authority) },
+    deviceKeys: Object.fromEntries(devices.map((member) => [member.id, publicPem(member.keys)])),
+    mlsCoordinatorDeviceId: a.id,
+    ...(device === a ? {} : { membershipSourcePeerId: a.id }),
+  }] }));
+}
+
+async function reservedPorts() {
+  const listeners = devices.map(() => createServer().listen(0, "127.0.0.1"));
+  await Promise.all(listeners.map((server) => once(server, "listening")));
+  const ports = listeners.map((server) => server.address().port);
+  await Promise.all(listeners.map((server) => new Promise((resolve) => server.close(resolve))));
+  return ports;
+}
+
+async function start(device) {
+  const file = (name) => join(device.directory, name);
+  const child = spawn(process.execPath, [join(import.meta.dirname, "dist/cli.js")], {
+    env: {
+      LINKO_NODE_ID: device.id, LINKO_DB: device.db, LINKO_PORT: "0",
+      LINKO_PEER_HOST: "127.0.0.1", LINKO_PEER_PORT: String(device.peerPort),
+      LINKO_TLS_KEY: file("tls.key"), LINKO_TLS_CERT: file("tls.crt"),
+      LINKO_PEERS_FILE: file("peers.json"), LINKO_GROUPS_FILE: file("groups.json"),
+      LINKO_GROUP_SIGNING_KEY: file("group.key"), LINKO_MLS_HELPER: helper, LINKO_MLS_STATE_DIR: device.state,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  device.child = child;
+  device.logs = "";
+  device.base = undefined;
+  child.stdout.on("data", (part) => {
+    device.logs += part.toString();
+    device.base = device.logs.match(/Linko local API listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
+  });
+  child.stderr.on("data", (part) => { device.logs += part.toString(); });
+  await until("peer listener ready on " + device.id, () => {
+    if (child.exitCode !== null) throw new Error("node exited");
+    return device.base && device.logs.includes("Linko peer listener on");
+  });
+}
+
+async function stop(device, signal = "SIGTERM") {
+  const child = device.child;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const closed = once(child, "exit", { signal: AbortSignal.timeout(6000) });
+  child.kill(signal);
+  await closed;
+}
+
+async function until(label, check) {
+  const deadline = performance.now() + 15_000;
+  let lastError;
+  while (performance.now() < deadline) {
+    try {
+      const result = await check();
+      if (result) return result;
+    } catch (error) { lastError = error; }
+    await delay(50);
+  }
+  throw new Error(label + " timed out", { cause: lastError });
+}
+
+async function request(device, path, input, status = 200) {
+  const response = await fetch(device.base + path, {
+    signal: AbortSignal.timeout(6000),
+    ...(input === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) }),
+  });
+  const result = await response.json();
+  assert.equal(response.status, status, device.id + " " + path + " " + JSON.stringify(result));
+  return result;
+}
+
+function membership(sequence, parentHash, operations) {
+  const draft = { groupId, sequence, parentHash, signer, operations, commitHash: "pending", signature: "pending" };
+  const bytes = Buffer.concat([Buffer.from("linko.group.membership.v1\0"), canonicalUnsignedCommitBytes(draft)]);
+  return { ...draft, commitHash: "sha256:" + createHash("sha256").update(bytes).digest("hex"),
+    signature: sign(null, bytes, authority.privateKey).toString("base64url") };
+}
+
+async function control(device, operation, head, input = {}, status = 200) {
+  return request(device, "/v1/groups/mls", { groupId, headHash: head.commitHash, operation, ...input }, status);
+}
+
+function deliver(device, envelope, commandId, status = 202) {
+  return request(device, "/v1/groups/send", { groupId, clientId: "mls-smoke", commandId, envelope }, status);
+}
+
+async function observeHead(device, head) {
+  await until("signed roster at " + device.id, async () =>
+    (await request(device, "/v1/groups/membership?groupId=" + encodeURIComponent(groupId))).headHash === head.commitHash);
+}
+
+async function confirmed(eventId, expectedPeers) {
+  await until("outbox confirmation", async () => {
+    const { items } = await request(a, "/v1/outbox?eventId=" + encodeURIComponent(eventId));
+    return items.filter((item) => item.status === "confirmed").length === expectedPeers.length && items;
+  });
+  const { items } = await request(a, "/v1/outbox?eventId=" + encodeURIComponent(eventId));
+  assert.deepEqual(items.map((item) => item.peerId), expectedPeers);
+}
+
+function native(device, head, roster, command, path = join(device.state, "mls.sqlite")) {
+  const request = {
+    groupId, sequence: head.sequence, headHash: head.commitHash, coordinator: a.id, deviceId: device.id,
+    signingSeed: device.keys.privateKey.export({ format: "jwk" }).d,
+    members: roster.map((member) => ({ deviceId: member.id, publicKey: member.keys.publicKey.export({ format: "jwk" }).x })),
+    ...command,
+  };
+  return JSON.parse(execFileSync(helper, [path], { input: JSON.stringify(request), encoding: "utf8", timeout: 5000 }));
+}
+
+function assertCiphertext(device, eventId, ciphertext, content, outbox = false) {
+  const db = new DatabaseSync(device.db, { readOnly: true });
+  try {
+    const query = outbox ? "SELECT e.canonical_json FROM outbox JOIN events e USING(event_id) WHERE e.event_id = ?"
+      : "SELECT canonical_json FROM events WHERE event_id = ?";
+    const row = db.prepare(query).get(eventId);
+    assert.equal(JSON.parse(row.canonical_json).body.ciphertext, ciphertext);
+    for (const secret of Object.values(content)) assert.ok(!row.canonical_json.includes(secret));
+  } finally { db.close(); }
+}
+
+try {
+  for (const device of devices) prepare(device);
+  const ports = await reservedPorts();
+  const secrets = new Map();
+  for (const [index, device] of devices.entries()) device.peerPort = ports[index];
+  for (const device of devices) {
+    const peers = devices.filter((peer) => peer !== device).map((peer) => {
+      const pair = [device.id, peer.id].sort().join(":");
+      if (!secrets.has(pair)) secrets.set(pair, randomBytes(32).toString("hex"));
+      return { peerId: peer.id, label: peer.id, endpoint: "https://127.0.0.1:" + peer.peerPort,
+        certSha256: peer.pin, bearerSecret: secrets.get(pair) };
+    });
+    ownFile(join(device.directory, "peers.json"), JSON.stringify({ peers }));
+  }
+  await Promise.all(devices.map(start));
+
+  const bootstrap = membership(1, null, devices.map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id })));
+  await request(a, "/v1/groups/membership", bootstrap);
+  await Promise.all([b, c].map((device) => observeHead(device, bootstrap)));
+
+  const bPackage = (await control(b, "key_package", bootstrap)).keyPackage;
+  assert.equal((await control(b, "key_package", bootstrap)).keyPackage, bPackage);
+  const cPackage = (await control(c, "key_package", bootstrap)).keyPackage;
+  const impostor = { ...c, keys: generateKeyPairSync("ed25519") };
+  const forgedPackage = native(impostor, bootstrap, [a, b, impostor], { operation: "key_package" }, join(working, "impostor.sqlite")).result.keyPackage;
+  const rejected = await control(a, "create", bootstrap, { packages: [bPackage, forgedPackage] }, 409);
+  assert.equal(rejected.error.reason, "roster_mismatch");
+  const { welcome } = await control(a, "create", bootstrap, { packages: [bPackage, cPackage] });
+  assert.equal((await control(a, "create", bootstrap, { packages: [bPackage, cPackage] })).welcome, welcome);
+  for (const device of [b, c]) assert.equal((await control(device, "join", bootstrap, { welcome })).epoch, 1);
+
+  const initial = { title: "confidential first cover", text: "confidential first body", surface: "confidential first surface" };
+  const { envelope } = await control(a, "encrypt", bootstrap, { content: initial });
+  const plaintext = { ...envelope, body: initial };
+  const fallback = await deliver(a, plaintext, "refuse-plaintext", 409);
+  assert.equal(fallback.error.code, "MLS_CIPHERTEXT_REQUIRED");
+  const visible = { ...envelope, cover: { ...envelope.cover, title: initial.title } };
+  assert.equal((await deliver(a, visible, "refuse-preview", 409)).error.code, "MLS_CIPHERTEXT_REQUIRED");
+  const first = await deliver(a, envelope, "initial");
+  assert.equal((await deliver(a, envelope, "initial")).eventId, first.eventId);
+  await confirmed(first.eventId, [b.id, c.id]);
+  assertCiphertext(a, first.eventId, envelope.body.ciphertext, initial, true);
+  assertCiphertext(b, first.eventId, envelope.body.ciphertext, initial);
+
+  await stop(a, "SIGKILL");
+  await stop(b, "SIGKILL");
+  await Promise.all([a, b].map(start));
+  assert.equal((await control(a, "create", bootstrap, { packages: [bPackage, cPackage] })).welcome, welcome);
+  assert.equal((await control(b, "join", bootstrap, { welcome })).epoch, 1);
+  assert.deepEqual((await control(b, "open", bootstrap, { eventId: first.eventId })).content, initial);
+  assert.equal((await control(b, "open", bootstrap, { eventId: first.eventId }, 409)).error.reason, "message_rejected");
+  const stale = (await control(a, "encrypt", bootstrap, { content: { text: "draft under old epoch" } })).envelope;
+
+  await stop(b, "SIGKILL");
+  const removal = membership(2, bootstrap.commitHash, [{ kind: "remove", principalId: c.principal, deviceId: c.id }]);
+  const forkedState = join(working, "wrong-head.sqlite");
+  ownFile(forkedState, readFileSync(join(a.state, "mls.sqlite")));
+  const wrongHead = { ...removal, commitHash: "sha256:" + "a".repeat(64) };
+  const wrongCommit = native(a, wrongHead, [a, b], { operation: "remove" }, forkedState).result.commit;
+  await request(a, "/v1/groups/membership", removal);
+  assert.equal((await deliver(a, stale, "refuse-stale", 409)).error.code, "GROUP_HEAD_MISMATCH");
+  assert.equal((await control(a, "encrypt", removal, { content: initial }, 409)).error.reason, "epoch_mismatch");
+  const { commit } = await control(a, "remove", removal);
+  assert.equal((await control(a, "remove", removal)).commit, commit);
+  await start(b);
+  await observeHead(b, removal);
+  const latest = { title: "new epoch cover", text: "new epoch protected body", surface: "new epoch private surface" };
+  const next = (await control(a, "encrypt", removal, { content: latest })).envelope;
+  const sent = await deliver(a, next, "after-removal");
+  await confirmed(sent.eventId, [b.id]);
+  assertCiphertext(a, sent.eventId, next.body.ciphertext, latest, true);
+  assertCiphertext(b, sent.eventId, next.body.ciphertext, latest);
+  assert.equal((await control(b, "open", removal, { eventId: sent.eventId }, 409)).error.reason, "epoch_mismatch");
+  assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "commit_rejected");
+  assert.equal((await control(b, "apply", removal, { commit })).epoch, 2);
+  assert.equal((await control(b, "apply", removal, { commit })).epoch, 2);
+  assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "epoch_control_conflict");
+  assert.deepEqual((await control(b, "open", removal, { eventId: sent.eventId })).content, latest);
+  assert.deepEqual(native(c, bootstrap, devices, { operation: "open", sender: a.id, ciphertext: next.body.ciphertext }),
+    { error: "message_rejected" });
+  const { events } = await request(c, "/v1/inbox");
+  assert.deepEqual(events.map((event) => event.eventId), [first.eventId]);
+  console.log("Three paired nodes kept cover, body, and surface ciphertext in the durable event and outbox records");
+  console.log("OpenMLS recovered after node crashes, applied a missed epoch, and denied stale drafts, replay, and removed-device decryption");
+} catch (error) {
+  for (const device of devices) if (device.logs) console.error(device.id, device.logs);
+  throw error;
+} finally {
+  await Promise.allSettled(devices.map((device) => stop(device, "SIGKILL")));
+  rmSync(working, { recursive: true, force: true });
+}

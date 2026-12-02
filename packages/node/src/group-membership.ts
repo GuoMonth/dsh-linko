@@ -13,6 +13,7 @@ import {
   type SignerIdentity,
 } from "@dsh-linko/group";
 import { MAX_ENVELOPE_BYTES, policyRecord, policyTimestamp } from "./agent-policy.js";
+import { requireMessageProtection } from "./mls-envelope.js";
 import { StoreError } from "./store-error.js";
 import type { Envelope } from "./types.js";
 
@@ -28,6 +29,7 @@ export interface GroupProfile {
   readonly authorityKey: KeyObject;
   readonly deviceKeys: ReadonlyMap<string, KeyObject>;
   readonly membershipSourcePeerId?: string;
+  readonly mlsCoordinatorDeviceId?: string;
 }
 
 interface Membership {
@@ -35,6 +37,7 @@ interface Membership {
   readonly verifyCommit: CommitVerifier;
   readonly deviceKeys: ReadonlyMap<string, KeyObject>;
   readonly sourcePeerId?: string;
+  readonly mlsCoordinatorDeviceId?: string;
 }
 
 export interface MembershipCursor {
@@ -100,12 +103,17 @@ export function readGroupProfiles(path: string): GroupProfile[] {
       keys.add(der);
       deviceKeys.set(deviceId, key);
     }
+    const coordinator = value.mlsCoordinatorDeviceId;
+    if (coordinator !== undefined && (!identifier(coordinator) || !deviceKeys.has(coordinator))) {
+      throw new TypeError("MLS coordinator must name a provisioned group device");
+    }
     return {
       groupId: value.groupId,
       authority: { principalId: authority.principalId, deviceId: authority.deviceId },
       authorityKey,
       deviceKeys,
       ...(source === undefined ? {} : { membershipSourcePeerId: source }),
+      ...(coordinator === undefined ? {} : { mlsCoordinatorDeviceId: coordinator }),
     };
   });
 }
@@ -209,10 +217,12 @@ export class GroupMemberships {
     if (this.groups.has(profile.groupId)) throw new TypeError("duplicate group profile");
     const verifyCommit = membershipVerifier(profile.authorityKey);
     let state = createGroupState(profile);
-    const binding = JSON.stringify([state.authority.principalId, state.authority.deviceId, publicKeyDer(profile.authorityKey).toString("base64")]);
+    const authority = [state.authority.principalId, state.authority.deviceId, publicKeyDer(profile.authorityKey).toString("base64")];
+    const coordinator = profile.mlsCoordinatorDeviceId;
+    const binding = JSON.stringify(coordinator === undefined ? authority : [...authority, coordinator]);
     this.db.prepare("INSERT OR IGNORE INTO group_authorities (group_id, binding) VALUES (?, ?)").run(profile.groupId, binding);
     const previous = this.db.prepare("SELECT binding FROM group_authorities WHERE group_id = ?").get(profile.groupId);
-    if (previous?.binding !== binding) throw new TypeError("group authority differs from the persisted binding");
+    if (previous?.binding !== binding) throw new TypeError("group authority or MLS coordinator differs from the persisted binding");
     for (const row of this.db.prepare("SELECT commit_json FROM group_commits WHERE group_id = ? ORDER BY ordinal").iterate(profile.groupId)) {
       if (typeof row.commit_json !== "string") throw new TypeError("invalid stored group commit");
       const value: unknown = JSON.parse(row.commit_json);
@@ -223,7 +233,11 @@ export class GroupMemberships {
       state = result.state;
     }
     const sourcePeerId = profile.membershipSourcePeerId;
-    this.groups.set(profile.groupId, { state, verifyCommit, deviceKeys: profile.deviceKeys, ...(sourcePeerId === undefined ? {} : { sourcePeerId }) });
+    this.groups.set(profile.groupId, {
+      state, verifyCommit, deviceKeys: profile.deviceKeys,
+      ...(sourcePeerId === undefined ? {} : { sourcePeerId }),
+      ...(coordinator === undefined ? {} : { mlsCoordinatorDeviceId: coordinator }),
+    });
   }
 
   private require(groupId: unknown): Membership {
@@ -332,6 +346,29 @@ export class GroupMemberships {
     };
   }
 
+  mlsRoster(groupId: unknown, localNodeId: string, headHash: unknown) {
+    const { mlsCoordinatorDeviceId: coordinator, deviceKeys } = this.require(groupId);
+    if (coordinator === undefined) throw new StoreError("MLS_NOT_CONFIGURED", "group has no MLS coordinator", 404);
+    const roster = this.deliveryRoster(groupId, localNodeId);
+    const active = [roster.local, ...roster.recipients];
+    if (roster.scope.headHash !== headHash) throw new StoreError("GROUP_HEAD_MISMATCH", "MLS request needs the current signed head", 409);
+    if (active.length > 3 || !active.some((member) => member.deviceId === coordinator)) {
+      throw new StoreError("MLS_ROSTER_UNSUPPORTED", "MLS experiment requires two or three active devices including the coordinator", 409);
+    }
+    const members = active.map(({ deviceId }) => {
+      const publicKey = deviceKeys.get(deviceId)?.export({ format: "jwk" }).x;
+      if (!publicKey) throw new StoreError("GROUP_DEVICE_KEY_REQUIRED", "MLS device needs a provisioned key", 403);
+      return { deviceId, publicKey };
+    });
+    return { ...roster.scope, coordinator, members, principalId: roster.local.principalId };
+  }
+
+  requireProtection(envelope: Envelope, principalId: string): void {
+    const scope = scopeOf(envelope);
+    const protectedGroup = this.require(scope.groupId).mlsCoordinatorDeviceId !== undefined;
+    requireMessageProtection(envelope, principalId, scope.headHash, protectedGroup);
+  }
+
   requireCurrent(envelope: Envelope, localNodeId: string, peerId: string, direction: "inbound" | "outbound", now: string): number {
     const scope = scopeOf(envelope);
     const roster = this.deliveryRoster(scope.groupId, localNodeId);
@@ -342,6 +379,7 @@ export class GroupMemberships {
     if (!remote) throw new StoreError("GROUP_NOT_MEMBER", "paired peer is not an active group device", 403);
     const author = direction === "inbound" ? remote : roster.local;
     requireHumanPost(envelope, author.principalId, scope.groupId, now);
+    this.requireProtection(envelope, author.principalId);
     return roster.recipients.length;
   }
 

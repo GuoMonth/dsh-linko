@@ -54,6 +54,12 @@ Before integration, define bounded epoch/commit retention, missed-commit deliver
 
 Removal protects content encrypted under new keys after remaining senders adopt them. It cannot protect content that an unaware offline sender still encrypts with old keys, erase cached plaintext, or retract old ciphertext. New members receive post-join content by default; history sharing is a separate explicit decision.
 
+## Restartable MLS experiment
+
+A new group can set `mlsCoordinatorDeviceId` for two or three active devices. The persisted group binding includes the coordinator. The local admin API prepares KeyPackages, imports or advances MLS state, and seals and opens application messages. The epoch follows the signed roster sequence. The experiment exercises bootstrap and the next signed removal using explicitly transferred control artifacts.
+
+The group delivery route accepts the encrypted envelope returned by the admin API. The fixed cover and signed routing fields remain visible. Store the encrypted envelope in the existing event and outbox records. Refuse a protected post with a plaintext cover or body, a mismatched signed head, or a legacy unprotected envelope. A recipient with the signed roster and a missing MLS commit can durably receive the ciphertext, then open it after applying the commit. The transport receipt records durable acceptance of ciphertext. Resolve the current MLS epoch and verify the paired origin before releasing plaintext on loopback. [MLS experiment decision](../decisions/0017-restartable-mls-experiment.md) · [Local operation](../../packages/node/README.md#restartable-mls-experiment)
+
 ## Evidence before release
 
 Separate the delivery milestone from the E2EE milestone. The 500 profile needs 2/50/200/500-principal tests at the actual supported device count. Record p95 latency, sender/receiver bytes, queue depth, connection count, receipt amplification, and recovery time.

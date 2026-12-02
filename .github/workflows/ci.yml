@@ -47,8 +47,14 @@ jobs:
           cargo fmt --check --manifest-path native/discovery/Cargo.toml
           cargo clippy --locked --manifest-path native/discovery/Cargo.toml --all-targets -- -D warnings
           cargo test --locked --manifest-path native/discovery/Cargo.toml
-          pnpm group:mls-prototype
           pnpm node:discovery-smoke
+      - name: OpenMLS offline and node integration
+        if: matrix.node == '24.22.3'
+        run: |
+          cargo fmt --check --manifest-path native/mls/Cargo.toml
+          cargo clippy --locked --manifest-path native/mls/Cargo.toml --all-targets -- -D warnings
+          pnpm group:mls-prototype
+          pnpm node:mls-smoke
       - run: pnpm bridge:contract:smoke
       - run: pnpm web:smoke
       - run: pnpm web:live-smoke

@@ -39,6 +39,7 @@ const paired = [
   'docs/decisions/0014-per-recipient-outbox.md',
   'docs/decisions/0015-signed-membership-catchup.md',
   'docs/decisions/0016-lan-discovery-hints.md',
+  'docs/decisions/0017-restartable-mls-experiment.md',
   'experiments/mls-offline/README.md'
 ];
 
