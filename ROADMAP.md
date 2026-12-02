@@ -69,6 +69,7 @@ The two-device prototype, per-recipient three-node delivery, and signed membersh
 - `pnpm node:group-pair-smoke` passed in the Node.js 24.22.3 job on main. It verifies bidirectional delivery, HTTPS fallback, recovery after network disconnect and process pause, and a receiver crash after durable commit. REST catch-up returns one inbox item after retries. An observed member removal stops queued delivery. [Main branch CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46600781375)
 - `pnpm node:group-fanout-smoke` verifies that an online recipient confirms while another recipient is paused. After sender restart, the confirmed job stays complete and the restarted attempt catches up once on the original event ID.
 - `pnpm node:group-catchup-smoke` uses one explicitly paired source for signed membership. Three containers bootstrap, recover missed commits after disconnection, and deliver at the recovered head after restart. The source rejects a paired device's history request after removal, and the remaining member still catches up and receives new posts. [ADR 0015](docs/decisions/0015-signed-membership-catchup.md)
+- The loopback fault cases verify delivery after the membership signer exits, concurrent signed joins at 499 participants, and conflict quarantine after SQLite restart. A 501-member commit is refused. [Fault traces](packages/node/README.md#loopback-capacity-evidence)
 - The durable outbox admits group plans in bounded batches. `pnpm node:group-scale-smoke` passed at 2, 50, 200, and 500 principals over loopback HTTPS, with a sender restart at 200. [Admission decision](docs/decisions/0020-bounded-group-outbox-admission.md) · [Measurements](packages/node/README.md#loopback-capacity-evidence)
 
 ### Next
@@ -98,7 +99,7 @@ The offline experiment uses OpenMLS 0.9.2 to exercise serialized Welcome, missed
 - A stale encrypted backup stays sealed while a fresh authorized device rejoins. The real-node fixture verifies the expired control window, new delivery, and denial of previous ciphertext. [ADR 0031](docs/decisions/0031-stale-mls-state-recovery.md)
 - The optional paired ciphertext mailbox stores signed OpenMLS posts on a relay without MLS state. The real-node fixture cuts access to the relay, restarts it, and opens a recovered post while the author is offline. [ADR 0029](docs/decisions/0029-mls-ciphertext-mailbox.md)
 
-Release requires passing key lifecycle, removal, offline recovery, and relay ciphertext tests.
+The opt-in two- and three-device profile passes automated acceptance for key lifecycle, removal, offline recovery, and relay ciphertext.
 
 ## Phase 5 — Discovery and bounded exchange
 

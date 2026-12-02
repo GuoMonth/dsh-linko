@@ -26,7 +26,7 @@ Membership, post permission, authorship, Agent delegation, context access, and a
 
 Private read state stays local by default. Optional shared receipts use bounded event coverage per device and unicast to the author or a specified aggregator. Do not broadcast per-message, per-device read updates to every member. Notification grouping and unread state are separate from network receipts.
 
-Selected relays/mailboxes are a later availability extension. They need explicit quotas, topology, metadata disclosures, and retention. They cannot promise delivery without a reachable authorized copy.
+Protected groups can opt into a selected paired mailbox. A reachable authorized copy is required for retrieval. The profile discloses routing metadata and defines quotas, expiry, and access rules. [Ciphertext mailbox](#ciphertext-mailbox)
 
 ## Paired group delivery prototype
 
