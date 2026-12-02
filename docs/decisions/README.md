@@ -21,3 +21,4 @@ Decision records capture choices that affect the product boundary, protocol, or 
 - [0015 Signed membership catch-up](0015-signed-membership-catchup.md)
 - [0016 LAN discovery hints](0016-lan-discovery-hints.md)
 - [0017 Restartable MLS experiment](0017-restartable-mls-experiment.md)
+- [0018 Automatic MLS removal catch-up](0018-automatic-mls-removal-catchup.md)

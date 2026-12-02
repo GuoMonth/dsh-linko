@@ -4,6 +4,8 @@
 
 接受用于两至三台配对设备的可选原型。
 
+ADR 0018 为实验支持的签名移除增加自动补取。 [移除补取](0018-automatic-mls-removal-catchup.zh.md)
+
 ## 决策
 
 使用 OpenMLS 处理 KeyPackage、Welcome、纪元变更及私有应用消息。通过它的 SQLite 存储实现保留群状态。本地 Rust 辅助进程在同一个 SQLite 事务中写入 OpenMLS 状态和签名名单版本。事务同时记录最近一次控制请求与响应，使用相同请求重试时可取回丢失的 Welcome 或移除提交。

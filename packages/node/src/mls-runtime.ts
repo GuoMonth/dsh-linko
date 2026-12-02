@@ -3,11 +3,14 @@ import type { KeyObject } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { policyRecord } from "./agent-policy.js";
+import type { MlsRemoval } from "./group-membership.js";
 import { MLS_ENVELOPE_FORMAT, mlsCiphertext, mlsEnvelope } from "./mls-envelope.js";
+import { MLS_REMOVAL_PATH, postPairedJson } from "./peer-transport.js";
 import { StoreError } from "./store-error.js";
 import type { NodeStore } from "./store.js";
 
 const MAX_REQUEST = 192 * 1024;
+const MAX_REMOVAL_REPLY = 97 * 1024;
 const operations = ["key_package", "create", "join", "remove", "apply", "encrypt"];
 
 export class MlsRuntime {
@@ -32,31 +35,92 @@ export class MlsRuntime {
     let headHash = input.headHash;
     let command: Record<string, unknown>;
     if (input.operation === "open") {
-      if (typeof input.eventId !== "string") throw new StoreError("INVALID_INPUT", "open requires an inbox event ID");
-      const item = store.getItem(input.eventId);
-      const body = policyRecord(item.envelope.body);
-      const group = policyRecord(item.envelope.group);
-      if (item.originPeerId === null || !mlsCiphertext(body?.ciphertext) || body?.format !== MLS_ENVELOPE_FORMAT) {
-        throw new StoreError("MLS_RECEIVED_POST_REQUIRED", "open requires a received protected group post", 409);
-      }
-      groupId = group?.groupId;
-      headHash = group?.headHash;
-      command = { operation: "open", ciphertext: body.ciphertext, sender: item.originPeerId };
+      const post = this.receivedPost(store, input.eventId);
+      groupId = post.groupId;
+      headHash = post.headHash;
+      command = { operation: "open", ciphertext: post.ciphertext, sender: post.sender };
     } else {
       command = this.command(input);
     }
+    const { roster, result } = await this.operate(store, groupId, headHash, command);
+    if (input.operation === "encrypt") {
+      if (!mlsCiphertext(result.ciphertext)) throw new StoreError("MLS_HELPER_FAILED", "MLS returned an invalid ciphertext", 503);
+      return { envelope: mlsEnvelope(roster.principalId, roster.headHash, result.ciphertext) };
+    }
+    return result;
+  }
+
+  private receivedPost(store: NodeStore, eventId: unknown) {
+    if (typeof eventId !== "string") throw new StoreError("INVALID_INPUT", "an inbox event ID is required");
+    const item = store.getItem(eventId);
+    const body = policyRecord(item.envelope.body);
+    const group = policyRecord(item.envelope.group);
+    if (item.originPeerId === null || !mlsCiphertext(body?.ciphertext) || body?.format !== MLS_ENVELOPE_FORMAT
+      || typeof group?.groupId !== "string" || typeof group.sequence !== "number" || typeof group.headHash !== "string") {
+      throw new StoreError("MLS_RECEIVED_POST_REQUIRED", "a received protected group post is required", 409);
+    }
+    return { groupId: group.groupId, sequence: group.sequence, headHash: group.headHash, ciphertext: body.ciphertext, sender: item.originPeerId };
+  }
+
+  async status(store: NodeStore, groupId: string | null, eventId: string | null): Promise<Record<string, unknown>> {
+    if ((groupId === null) === (eventId === null)) {
+      throw new StoreError("INVALID_INPUT", "MLS status needs a group ID or an inbox event ID");
+    }
+    const post = eventId === null ? undefined : this.receivedPost(store, eventId);
+    const { groupId: id, headHash, sequence, blocked } = store.groups.inspectMls(post?.groupId ?? groupId);
+    const scope = { groupId: id, sequence, headHash };
+    if (blocked) return { ...scope, state: "blocked" };
+    if (headHash === null || (post && post.sequence > sequence)) return { ...scope, state: "waiting_roster" };
+    if (post && post.sequence < sequence) return { ...scope, state: "old_epoch" };
+    if (post && post.headHash !== headHash) return { ...scope, state: "blocked" };
+    const { result } = await this.operate(store, id, headHash, { operation: "status" });
+    const mlsSequence = result.sequence;
+    if (typeof mlsSequence !== "number" || !Number.isSafeInteger(mlsSequence) || mlsSequence < 0) {
+      throw new StoreError("MLS_HELPER_FAILED", "MLS returned an invalid sequence", 503);
+    }
+    const state = mlsSequence < sequence ? "waiting_mls"
+      : mlsSequence === sequence && result.headHash === headHash ? "ready" : "blocked";
+    return { ...scope, mlsSequence, state };
+  }
+
+  async catchUpRemoval(store: NodeStore, groupId: string, settledHead: string | null, signal: AbortSignal): Promise<string | null> {
+    const removal = store.groups.mlsRemoval(groupId, store.nodeId);
+    if (!removal || removal.headHash === settledHead || signal.aborted) return settledHead;
+    const { headHash, sequence, parentHash, coordinator } = removal;
+    const { result } = await this.operate(store, groupId, headHash, { operation: "status" });
+    if (result.sequence === sequence && result.headHash === headHash) return headHash;
+    if (result.sequence !== sequence - 1 || result.headHash !== parentHash || signal.aborted) return null;
+    if (coordinator === store.nodeId) {
+      await this.operate(store, groupId, headHash, { operation: "remove" });
+      return headHash;
+    }
+    const scope = { groupId, sequence, headHash };
+    const reply = policyRecord(await postPairedJson(store.peer(coordinator), MLS_REMOVAL_PATH, scope, signal, MAX_REMOVAL_REPLY));
+    if (reply?.groupId !== groupId || reply.sequence !== sequence || reply.headHash !== headHash || !mlsCiphertext(reply.commit)) {
+      throw new StoreError("MLS_REMOVAL_INVALID", "peer MLS removal did not match the signed head", 409);
+    }
+    if (signal.aborted) return null;
+    await this.operate(store, groupId, headHash, { operation: "apply", commit: reply.commit });
+    return headHash;
+  }
+
+  async exportRemoval(store: NodeStore, { groupId, sequence, headHash }: MlsRemoval): Promise<Record<string, unknown>> {
+    const { result } = await this.operate(store, groupId, headHash, { operation: "export_removal" });
+    if (!mlsCiphertext(result.commit)) throw new StoreError("MLS_REMOVAL_UNAVAILABLE", "MLS removal is unavailable", 409);
+    return { groupId, sequence, headHash, commit: result.commit };
+  }
+
+  private async operate(store: NodeStore, groupId: unknown, headHash: unknown, command: Record<string, unknown>) {
+    if (store.isClosed) throw new StoreError("MLS_HELPER_FAILED", "node is closing", 503);
     const { principalId, ...roster } = store.groups.mlsRoster(groupId, store.nodeId, headHash);
     const jwk = this.key.export({ format: "jwk" });
     if (!jwk.d || !jwk.x || roster.members.find((member) => member.deviceId === store.nodeId)?.publicKey !== jwk.x) {
       throw new StoreError("GROUP_SIGNING_KEY_REQUIRED", "MLS requires the provisioned local signing key", 403);
     }
     const result = await this.call({ ...roster, ...command, deviceId: store.nodeId, signingSeed: jwk.d });
+    if (store.isClosed) throw new StoreError("MLS_HELPER_FAILED", "node is closing", 503);
     store.groups.mlsRoster(groupId, store.nodeId, headHash);
-    if (input.operation === "encrypt") {
-      if (!mlsCiphertext(result.ciphertext)) throw new StoreError("MLS_HELPER_FAILED", "MLS returned an invalid ciphertext", 503);
-      return { envelope: mlsEnvelope(principalId, roster.headHash, result.ciphertext) };
-    }
-    return result;
+    return { roster: { ...roster, principalId }, result };
   }
 
   private command(input: Record<string, unknown>): Record<string, unknown> {

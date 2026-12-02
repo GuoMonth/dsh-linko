@@ -1,12 +1,18 @@
 import { MEMBERSHIP_PAGE_BYTES } from "./group-membership.js";
+import type { MlsRuntime } from "./mls-runtime.js";
 import { GROUP_COMMITS_PATH, postPairedJson } from "./peer-transport.js";
 import type { NodeStore } from "./store.js";
 
 const POLL_MS = 2_000;
 const MAX_RETRY_MS = 30_000;
 
-export function startMembershipCatchup(store: NodeStore): () => void {
-  const targets = store.groups.sources().map((source) => ({ ...source, due: 0, failures: 0 }));
+export function startMembershipCatchup(store: NodeStore, mls?: MlsRuntime): () => void {
+  const sources = new Map(store.groups.sources().map(({ groupId, peerId }) => [groupId, peerId]));
+  const mlsGroups = new Set(mls ? store.groups.mlsCatchupGroups().map(({ groupId }) => groupId) : []);
+  const targets = [...new Set([...sources.keys(), ...mlsGroups])].map((groupId) => ({
+    groupId, peerId: sources.get(groupId), mls: mlsGroups.has(groupId) ? mls : undefined,
+    settledMlsHead: null as string | null, due: 0, failures: 0,
+  }));
   if (targets.length === 0) return () => {};
 
   const shutdown = new AbortController();
@@ -23,8 +29,16 @@ export function startMembershipCatchup(store: NodeStore): () => void {
       if (!cursor) continue;
       running = true;
       try {
-        const result = await postPairedJson(store.peer(target.peerId), GROUP_COMMITS_PATH, cursor, shutdown.signal, MEMBERSHIP_PAGE_BYTES);
-        if (!store.isClosed && !shutdown.signal.aborted) store.groups.applyPage(cursor, result);
+        try {
+          if (target.peerId !== undefined) {
+            const result = await postPairedJson(store.peer(target.peerId), GROUP_COMMITS_PATH, cursor, shutdown.signal, MEMBERSHIP_PAGE_BYTES);
+            if (!store.isClosed && !shutdown.signal.aborted) store.groups.applyPage(cursor, result);
+          }
+        } finally {
+          if (target.mls && !store.isClosed && !shutdown.signal.aborted) {
+            target.settledMlsHead = await target.mls.catchUpRemoval(store, target.groupId, target.settledMlsHead, shutdown.signal);
+          }
+        }
         target.failures = 0;
       } catch (error) {
         if (!shutdown.signal.aborted && target.failures === 0) {

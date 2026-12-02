@@ -60,6 +60,14 @@ A new group can set `mlsCoordinatorDeviceId` for two or three active devices. Th
 
 The group delivery route accepts the encrypted envelope returned by the admin API. The fixed cover and signed routing fields remain visible. Store the encrypted envelope in the existing event and outbox records. Refuse a protected post with a plaintext cover or body, a mismatched signed head, or a legacy unprotected envelope. A recipient with the signed roster and a missing MLS commit can durably receive the ciphertext, then open it after applying the commit. The transport receipt records durable acceptance of ciphertext. Resolve the current MLS epoch and verify the paired origin before releasing plaintext on loopback. [MLS experiment decision](../decisions/0017-restartable-mls-experiment.md) · [Local operation](../../packages/node/README.md#restartable-mls-experiment)
 
+## Automatic MLS removal catch-up
+
+Set `mlsRemovalCatchup` to `true` on participating MLS profiles to enable recovery. The three-to-two-device profile supports the transition from signed bootstrap at sequence 1 to one removal at sequence 2. The coordinator prepares and stores the removal after accepting that signed head. A retained device first accepts the same signed head and verifies its previous durable MLS head matches the signed parent. Missing bootstrap state requires the local Welcome workflow.
+
+On the paired HTTPS listener, `POST /v1/peer/mls-removal` takes `{groupId, sequence, headHash}` and returns those fields plus a single encoded `commit`. The source is the configured coordinator. It rechecks current membership and the signed head before returning a committed result. Removed devices and non-coordinator sources receive no artifact. An unavailable or mismatched head has no partial response. The requester bounds the reply to 97 KiB, shares one in-flight catch-up operation per node with membership history, and retries with the existing backoff.
+
+Loopback `GET /v1/groups/mls` accepts either `groupId` or the `eventId` of a received protected post. It reports `waiting_roster` before a signed roster is available, `waiting_mls` while the helper is behind, `ready` at the matching epoch, and `blocked` for a known fork or inconsistent head. A received post at an older signed head reports `old_epoch`, even when still unread. Its ciphertext remains in the event log. `ready` indicates the epoch can attempt an open. OpenMLS still checks individual messages and rejects replay. [Recovery decision](../decisions/0018-automatic-mls-removal-catchup.md)
+
 ## Evidence before release
 
 Separate the delivery milestone from the E2EE milestone. The 500 profile needs 2/50/200/500-principal tests at the actual supported device count. Record p95 latency, sender/receiver bytes, queue depth, connection count, receipt amplification, and recovery time.

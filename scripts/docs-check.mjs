@@ -40,6 +40,7 @@ const paired = [
   'docs/decisions/0015-signed-membership-catchup.md',
   'docs/decisions/0016-lan-discovery-hints.md',
   'docs/decisions/0017-restartable-mls-experiment.md',
+  'docs/decisions/0018-automatic-mls-removal-catchup.md',
   'experiments/mls-offline/README.md'
 ];
 

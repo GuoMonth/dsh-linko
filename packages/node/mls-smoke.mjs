@@ -9,9 +9,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
+import { MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
 
 const working = mkdtempSync(join(tmpdir(), "linko-mls-smoke-"));
 const helper = join(import.meta.dirname, "../../native/mls/target/debug/linko-mls");
+const automatic = !process.argv.includes("--manual");
 const groupId = "group:protected-fixture";
 const signer = { principalId: "person:authority", deviceId: "device-authority" };
 const authority = generateKeyPairSync("ed25519");
@@ -45,6 +47,7 @@ function prepare(device) {
     authority: { ...signer, publicKey: publicPem(authority) },
     deviceKeys: Object.fromEntries(devices.map((member) => [member.id, publicPem(member.keys)])),
     mlsCoordinatorDeviceId: a.id,
+    mlsRemovalCatchup: automatic,
     ...(device === a ? {} : { membershipSourcePeerId: a.id }),
   }] }));
 }
@@ -134,6 +137,24 @@ async function observeHead(device, head) {
     (await request(device, "/v1/groups/membership?groupId=" + encodeURIComponent(groupId))).headHash === head.commitHash);
 }
 
+function mlsStatus(device, eventId) {
+  const query = eventId === undefined ? "groupId=" + encodeURIComponent(groupId) : "eventId=" + encodeURIComponent(eventId);
+  return request(device, "/v1/groups/mls?" + query);
+}
+
+async function observeReady(device, head) {
+  return until("MLS state ready on " + device.id, async () => {
+    const status = await mlsStatus(device);
+    return status.state === "ready" && status.headHash === head.commitHash;
+  });
+}
+
+function pullRemoval(device, coordinator, head) {
+  const { peers } = JSON.parse(readFileSync(join(device.directory, "peers.json"), "utf8"));
+  const peer = peers.find(({ peerId }) => peerId === coordinator.id);
+  return postPairedJson(peer, MLS_REMOVAL_PATH, { groupId, headHash: head.commitHash, sequence: head.sequence }, AbortSignal.timeout(4000));
+}
+
 async function confirmed(eventId, expectedPeers) {
   await until("outbox confirmation", async () => {
     const { items } = await request(a, "/v1/outbox?eventId=" + encodeURIComponent(eventId));
@@ -145,7 +166,7 @@ async function confirmed(eventId, expectedPeers) {
 
 function native(device, head, roster, command, path = join(device.state, "mls.sqlite")) {
   const request = {
-    groupId, sequence: head.sequence, headHash: head.commitHash, coordinator: a.id, deviceId: device.id,
+    groupId, sequence: head.sequence, headHash: head.commitHash, parentHash: head.parentHash, coordinator: a.id, deviceId: device.id,
     signingSeed: device.keys.privateKey.export({ format: "jwk" }).d,
     members: roster.map((member) => ({ deviceId: member.id, publicKey: member.keys.publicKey.export({ format: "jwk" }).x })),
     ...command,
@@ -179,10 +200,13 @@ try {
     ownFile(join(device.directory, "peers.json"), JSON.stringify({ peers }));
   }
   await Promise.all(devices.map(start));
+  assert.equal((await mlsStatus(b)).state, "waiting_roster");
 
   const bootstrap = membership(1, null, devices.map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id })));
   await request(a, "/v1/groups/membership", bootstrap);
   await Promise.all([b, c].map((device) => observeHead(device, bootstrap)));
+  assert.equal((await mlsStatus(b)).state, "waiting_mls");
+  if (automatic) await assert.rejects(pullRemoval(b, a, bootstrap), { message: "peer returned 409" });
 
   const bPackage = (await control(b, "key_package", bootstrap)).keyPackage;
   assert.equal((await control(b, "key_package", bootstrap)).keyPackage, bPackage);
@@ -205,6 +229,7 @@ try {
   const first = await deliver(a, envelope, "initial");
   assert.equal((await deliver(a, envelope, "initial")).eventId, first.eventId);
   await confirmed(first.eventId, [b.id, c.id]);
+  assert.equal((await mlsStatus(b, first.eventId)).state, "ready");
   assertCiphertext(a, first.eventId, envelope.body.ciphertext, initial, true);
   assertCiphertext(b, first.eventId, envelope.body.ciphertext, initial);
 
@@ -216,38 +241,80 @@ try {
   assert.deepEqual((await control(b, "open", bootstrap, { eventId: first.eventId })).content, initial);
   assert.equal((await control(b, "open", bootstrap, { eventId: first.eventId }, 409)).error.reason, "message_rejected");
   const stale = (await control(a, "encrypt", bootstrap, { content: { text: "draft under old epoch" } })).envelope;
+  const unreadContent = { text: "unread previous epoch" };
+  const unreadEnvelope = (await control(a, "encrypt", bootstrap, { content: unreadContent })).envelope;
+  const unread = await deliver(a, unreadEnvelope, "unread-before-removal");
+  await confirmed(unread.eventId, [b.id, c.id]);
 
   await stop(b, "SIGKILL");
   const removal = membership(2, bootstrap.commitHash, [{ kind: "remove", principalId: c.principal, deviceId: c.id }]);
-  const forkedState = join(working, "wrong-head.sqlite");
-  ownFile(forkedState, readFileSync(join(a.state, "mls.sqlite")));
-  const wrongHead = { ...removal, commitHash: "sha256:" + "a".repeat(64) };
-  const wrongCommit = native(a, wrongHead, [a, b], { operation: "remove" }, forkedState).result.commit;
   await request(a, "/v1/groups/membership", removal);
   assert.equal((await deliver(a, stale, "refuse-stale", 409)).error.code, "GROUP_HEAD_MISMATCH");
-  assert.equal((await control(a, "encrypt", removal, { content: initial }, 409)).error.reason, "epoch_mismatch");
-  const { commit } = await control(a, "remove", removal);
-  assert.equal((await control(a, "remove", removal)).commit, commit);
+  let commit;
+  let wrongCommit;
+  if (automatic) {
+    await observeReady(a, removal);
+    const beforeCrash = await until("persisted removal is served", () => pullRemoval(b, a, removal));
+    await stop(a, "SIGKILL");
+    await start(a);
+    const afterCrash = await until("persisted removal is served after restart", () => pullRemoval(b, a, removal));
+    assert.deepEqual(afterCrash, beforeCrash);
+    assert.deepEqual(await pullRemoval(b, a, removal), afterCrash);
+    assert.equal(afterCrash.headHash, removal.commitHash);
+    assert.equal(afterCrash.sequence, removal.sequence);
+    assert.equal(typeof afterCrash.commit, "string");
+    await assert.rejects(pullRemoval(b, a, { ...removal, commitHash: "sha256:" + "a".repeat(64) }),
+      { message: "peer returned 409" });
+    await assert.rejects(pullRemoval(c, a, removal), { message: "peer returned 404" });
+  } else {
+    await assert.rejects(pullRemoval(b, a, removal), { message: "peer returned 404" });
+    const forkedState = join(working, "wrong-head.sqlite");
+    ownFile(forkedState, readFileSync(join(a.state, "mls.sqlite")));
+    const unrelatedHash = "sha256:" + "a".repeat(64);
+    assert.deepEqual(native(a, { ...removal, parentHash: unrelatedHash }, [a, b], { operation: "remove" }, forkedState),
+      { error: "epoch_mismatch" });
+    const wrongHead = { ...removal, commitHash: unrelatedHash };
+    wrongCommit = native(a, wrongHead, [a, b], { operation: "remove" }, forkedState).result.commit;
+    assert.equal((await mlsStatus(a)).state, "waiting_mls");
+    assert.equal((await control(a, "encrypt", removal, { content: initial }, 409)).error.reason, "epoch_mismatch");
+    ({ commit } = await control(a, "remove", removal));
+    assert.equal((await control(a, "remove", removal)).commit, commit);
+  }
   await start(b);
   await observeHead(b, removal);
+  if (automatic) {
+    await observeReady(b, removal);
+    await assert.rejects(pullRemoval(a, b, removal), { message: "peer returned 404" });
+    await stop(b, "SIGKILL");
+    await start(b);
+    await observeReady(b, removal);
+  }
+  assert.equal((await mlsStatus(b, unread.eventId)).state, "old_epoch");
+  assert.equal((await control(b, "open", removal, { eventId: unread.eventId }, 409)).error.code, "GROUP_HEAD_MISMATCH");
+  assertCiphertext(b, unread.eventId, unreadEnvelope.body.ciphertext, unreadContent);
   const latest = { title: "new epoch cover", text: "new epoch protected body", surface: "new epoch private surface" };
   const next = (await control(a, "encrypt", removal, { content: latest })).envelope;
   const sent = await deliver(a, next, "after-removal");
   await confirmed(sent.eventId, [b.id]);
   assertCiphertext(a, sent.eventId, next.body.ciphertext, latest, true);
   assertCiphertext(b, sent.eventId, next.body.ciphertext, latest);
-  assert.equal((await control(b, "open", removal, { eventId: sent.eventId }, 409)).error.reason, "epoch_mismatch");
-  assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "commit_rejected");
-  assert.equal((await control(b, "apply", removal, { commit })).epoch, 2);
-  assert.equal((await control(b, "apply", removal, { commit })).epoch, 2);
-  assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "epoch_control_conflict");
+  if (!automatic) {
+    assert.equal((await mlsStatus(b, sent.eventId)).state, "waiting_mls");
+    assert.equal((await control(b, "open", removal, { eventId: sent.eventId }, 409)).error.reason, "epoch_mismatch");
+    assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "commit_rejected");
+    assert.equal((await control(b, "apply", removal, { commit })).epoch, 2);
+    assert.equal((await control(b, "apply", removal, { commit })).epoch, 2);
+    assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "epoch_control_conflict");
+  }
+  assert.equal((await mlsStatus(b, sent.eventId)).state, "ready");
   assert.deepEqual((await control(b, "open", removal, { eventId: sent.eventId })).content, latest);
   assert.deepEqual(native(c, bootstrap, devices, { operation: "open", sender: a.id, ciphertext: next.body.ciphertext }),
     { error: "message_rejected" });
   const { events } = await request(c, "/v1/inbox");
-  assert.deepEqual(events.map((event) => event.eventId), [first.eventId]);
+  assert.deepEqual(events.map((event) => event.eventId).sort(), [first.eventId, unread.eventId].sort());
   console.log("Three paired nodes kept cover, body, and surface ciphertext in the durable event and outbox records");
   console.log("OpenMLS recovered after node crashes, applied a missed epoch, and denied stale drafts, replay, and removed-device decryption");
+  if (automatic) console.log("The retained node automatically recovered the published removal after both restarts and removed peers could not pull it");
 } catch (error) {
   for (const device of devices) if (device.logs) console.error(device.id, device.logs);
   throw error;

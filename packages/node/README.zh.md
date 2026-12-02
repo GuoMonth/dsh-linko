@@ -109,6 +109,8 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 
 协调者和收件节点重启后可原样重试最近一条控制命令。迟上线的收件节点先接受当前签名名单，再应用对应的 MLS 提交，然后打开新纪元消息。实验保留零个历史应用纪元。用 `error.reason` 区分缺少状态、纪元不匹配或 MLS 消息被拒。 [决策](../../docs/decisions/0017-restartable-mls-experiment.zh.md)
 
+启用自动移除补取时，在协调者和收件设备的群配置中设置 `mlsRemovalCatchup: true`。各收件设备与协调者显式配对，并保留原签名名单来源或本地导入名单。完成初始化后，使用签名名单 API 提交实验支持的一次移除。协调者生成提交，存续设备向协调者补取。通过 `GET /v1/groups/mls?groupId=…` 或 `GET /v1/groups/mls?eventId=…` 查询状态。测试命令同时验证自动补取和手动导入。 [补取协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#自动补取-mls-移除提交)
+
 ## 本地能力授权
 
 在收件箱中核对确切请求，包括事件 ID、动作 ID、能力、Peer 范围和字节数。允许批准时，在仅所有者可读的 JSON 文件中添加授权，例如 `.linko/action-policy.json`。将示例中的事件 ID、Peer 和过期时间换成该请求对应的值。
