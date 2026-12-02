@@ -155,7 +155,16 @@ node.mesh.example.                 60 IN A   192.0.2.10
 
 保护新的原生状态库时，使用 `(umask 077; openssl rand -out /path/to/state.key 32)` 生成另一把密钥，并在首次 MLS 操作前设置 `LINKO_MLS_STATE_KEY_FILE`。重启沿用同一密钥。若配置变更试图以加密模式打开现有明文文件，辅助进程会返回需要迁移。 [加密状态协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#加密的-mls-状态)
 
-离线迁移或交接时，先正常停止节点，再提供仅所有者可访问的目标目录和 `LINKO_MLS_EXPORT_KEY_FILE`，运行 `pnpm node:mls:export-state SOURCE_MLS_DB TARGET_MLS_DB`。若要将目标目录设为 `LINKO_MLS_STATE_DIR`，目标文件须名为 `mls.sqlite`。改用新目录和目标密钥后，旧安装继续保持停止，节点身份和读取结果密钥沿用原值。 [导出协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#离线加密导出-mls-状态)
+在 Linux 上，原生辅助进程可以从已解锁的 Secret Service 密钥库读取状态密钥和读取结果密钥。用不同的条目名设置 `LINKO_MLS_STATE_KEYRING_ENTRY` 和 `LINKO_MLS_READ_KEYRING_ENTRY`，并让节点访问相应的会话总线。为设备 `device-a` 配置新的状态密钥时，在该会话中执行以下命令。为读取结果单独生成密钥和条目。
+
+```sh
+node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))' |
+  secret-tool store --label 'Linko device-a MLS state' application dsh-linko device device-a entry state-v1
+```
+
+已有加密部署迁移时，将原 32 字节密钥文件编码为 base64url，再把文本传给同一条 `secret-tool` 命令。新生成的密钥使用新条目名。Linux 上安装 `dbus-run-session`、`gnome-keyring-daemon`、`gdbus` 和 `secret-tool` 后，可运行 `pnpm node:mls-keyring-smoke` 验证独立的测试密钥库。 [密钥保管协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#linux-secret-service-密钥保管)
+
+离线迁移或交接时，先正常停止节点，提供仅所有者可访问的目标目录，配置 `LINKO_MLS_EXPORT_KEY_FILE` 或 `LINKO_MLS_EXPORT_KEYRING_ENTRY`，再运行 `pnpm node:mls:export-state SOURCE_MLS_DB TARGET_MLS_DB`。使用密钥库时，以 `LINKO_NODE_ID` 指定条目所属设备，并让工具访问相应的会话总线。若要将目标目录设为 `LINKO_MLS_STATE_DIR`，目标文件须名为 `mls.sqlite`。改用新目录和目标密钥后，旧安装继续保持停止，使用原节点身份与读取结果密钥。 [导出协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#离线加密导出-mls-状态)
 
 协调者和收件节点重启后可原样重试最近一条控制命令。迟上线的收件节点先接受当前签名名单，再应用对应的 MLS 提交，然后打开新纪元消息。实验保留零个历史应用纪元。用 `error.reason` 区分缺少状态、纪元不匹配或 MLS 消息被拒。 [决策](../../docs/decisions/0017-restartable-mls-experiment.zh.md)
 

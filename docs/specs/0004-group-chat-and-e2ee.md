@@ -108,9 +108,15 @@ Set `LINKO_MLS_STATE_KEY_FILE` to an owner-only, separately generated 32-byte fi
 
 When key configuration meets an existing plaintext file, the helper reports `state_migration_required`. Use the explicit offline export workflow below to encrypt a copy. The option covers the native MLS state database. The node event log continues to hold the existing signed ciphertext envelope. [Storage decision](../decisions/0022-sqlcipher-mls-state.md)
 
+## Linux Secret Service key custody
+
+On Linux, set `LINKO_MLS_STATE_KEYRING_ENTRY` or `LINKO_MLS_READ_KEYRING_ENTRY` to use the named Secret Service item in place of the corresponding key file. The helper looks up attributes `application=dsh-linko`, `device=<local device ID>`, and `entry=<configured name>` on the specified session bus. The item contains a base64url-encoded 32-byte key. A configured file and keyring entry for the same purpose are a configuration error.
+
+The helper rejects unavailable sessions, missing or locked entries, ambiguous matches, malformed keys, and reuse of the state key for reading. It resolves the configured key before changing MLS state. For offline export, `LINKO_MLS_EXPORT_KEYRING_ENTRY` selects the target key and `LINKO_NODE_ID` supplies the owning device ID. Unlock the collection before running these operations. [Key custody decision](../decisions/0028-mls-secret-service-custody.md)
+
 ## Offline encrypted MLS export
 
-`pnpm node:mls:export-state SOURCE_MLS_DB TARGET_MLS_DB` creates a verified encrypted copy in an owner-only target directory. Set `LINKO_MLS_EXPORT_KEY_FILE` to the target 32-byte key file. Set `LINKO_MLS_STATE_KEY_FILE` when the source is encrypted. The command opens the source read-only and refuses an existing target. A failed unlock leaves no target file. Existing databases keep their bytes.
+`pnpm node:mls:export-state SOURCE_MLS_DB TARGET_MLS_DB` creates a verified encrypted copy in an owner-only target directory. Select the target key with `LINKO_MLS_EXPORT_KEY_FILE` or `LINKO_MLS_EXPORT_KEYRING_ENTRY`. For an encrypted source, provide `LINKO_MLS_STATE_KEY_FILE` or `LINKO_MLS_STATE_KEYRING_ENTRY`. The command opens the source read-only and refuses an existing target. A failed unlock leaves no target file. Existing databases keep their bytes.
 
 For a same-device handover, stop the source cleanly and keep it stopped after capture. Start the replacement process with the exported `mls.sqlite`, its target key, the original node database and identity, and the original read-result key. Devices that have used a later state should rejoin with a fresh device identity. [Export decision](../decisions/0023-encrypted-mls-state-export.md)
 

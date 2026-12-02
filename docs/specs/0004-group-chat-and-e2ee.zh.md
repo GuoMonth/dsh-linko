@@ -108,9 +108,15 @@
 
 在已有明文文件上配置密钥会报告 `state_migration_required`。使用下方的显式离线流程创建加密副本。此配置覆盖原生 MLS 状态库。节点事件日志继续保存既有的签名密文封包。 [存储决策](../decisions/0022-sqlcipher-mls-state.zh.md)
 
+## Linux Secret Service 密钥保管
+
+在 Linux 上，将 `LINKO_MLS_STATE_KEYRING_ENTRY` 或 `LINKO_MLS_READ_KEYRING_ENTRY` 设为 Secret Service 条目名，即可使用对应条目作为密钥来源。辅助进程在指定的会话总线上查询属性 `application=dsh-linko`、`device=<本机设备 ID>` 与 `entry=<配置名>`。条目保存 base64url 编码的 32 字节密钥。为同一用途同时配置文件和密钥库条目属于配置错误。
+
+辅助进程拒绝会话不可用、条目缺失或锁定、出现多条匹配、密钥格式无效或与状态密钥复用的读取密钥。辅助进程在修改 MLS 状态前读取配置的密钥。离线导出时，`LINKO_MLS_EXPORT_KEYRING_ENTRY` 选择目标密钥，`LINKO_NODE_ID` 提供所有设备的 ID。执行这些操作前先解锁密钥库。 [密钥保管决策](../decisions/0028-mls-secret-service-custody.zh.md)
+
 ## 离线加密导出 MLS 状态
 
-`pnpm node:mls:export-state SOURCE_MLS_DB TARGET_MLS_DB` 在仅所有者可访问的目标目录中创建经过验证的加密副本。将 `LINKO_MLS_EXPORT_KEY_FILE` 指向目标 32 字节密钥文件。源已加密时设置 `LINKO_MLS_STATE_KEY_FILE`。工具以只读方式打开源，遇到已有目标时拒绝。解锁失败时不会产生目标文件，已有数据库保留原字节。
+`pnpm node:mls:export-state SOURCE_MLS_DB TARGET_MLS_DB` 在仅所有者可访问的目标目录中创建经过验证的加密副本。通过 `LINKO_MLS_EXPORT_KEY_FILE` 或 `LINKO_MLS_EXPORT_KEYRING_ENTRY` 选择目标密钥。源已加密时设置 `LINKO_MLS_STATE_KEY_FILE` 或 `LINKO_MLS_STATE_KEYRING_ENTRY`。工具以只读方式打开源，遇到已有目标时拒绝。解锁失败时不会产生目标文件，已有数据库保留原字节。
 
 同一设备交接时，先正常停止源节点，导出后让它继续保持停止。使用导出的 `mls.sqlite`、目标密钥、原节点数据库和身份，以及原读取结果密钥启动接管进程。已使用过更新状态的设备应以新设备身份重入。 [导出决策](../decisions/0023-encrypted-mls-state-export.zh.md)
 

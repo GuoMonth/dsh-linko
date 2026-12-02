@@ -50,6 +50,7 @@ const paired = [
   'docs/decisions/0025-automatic-mls-bootstrap.md',
   'docs/decisions/0026-configured-dns-rendezvous.md',
   'docs/decisions/0027-bounded-peer-exchange.md',
+  'docs/decisions/0028-mls-secret-service-custody.md',
   'experiments/mls-offline/README.md'
 ];
 

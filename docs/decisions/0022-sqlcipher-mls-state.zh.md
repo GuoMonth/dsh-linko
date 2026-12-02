@@ -6,6 +6,8 @@
 
 ADR 0023 定义经过验证的离线导出和交接。 [加密导出](0023-encrypted-mls-state-export.zh.md)
 
+ADR 0028 为同一 SQLCipher 密钥增加可选的 Linux 密钥库保管。 [Secret Service 保管](0028-mls-secret-service-custody.zh.md)
+
 ## 决策
 
 使用 rusqlite、内置 SQLCipher 和随构建提供的 OpenSSL 完成数据库页加密。OpenMLS 继续使用 SQLite 存储实现，与签名版本日志和读缓存共用同一连接。启用保护时，用单独配发的 32 字节密钥打开新状态文件，密钥保存在仅所有者可访问的文件中。通过辅助进程的 stdin 提供，在迁移或写入前校验，与读取结果密钥分开。

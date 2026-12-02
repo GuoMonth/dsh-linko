@@ -155,7 +155,16 @@ To enable opening received posts, set `LINKO_MLS_READ_KEY_FILE` to a private 32-
 
 To protect a new native state database, generate a distinct key with `(umask 077; openssl rand -out /path/to/state.key 32)` and set `LINKO_MLS_STATE_KEY_FILE` before the first MLS operation. Retain the same key across restarts. The helper rejects a configuration change that attempts to open an existing plaintext file in encrypted mode. [Encrypted state protocol](../../docs/specs/0004-group-chat-and-e2ee.md#encrypted-mls-state)
 
-For an offline migration or handover, cleanly stop the node and run `pnpm node:mls:export-state SOURCE_MLS_DB TARGET_MLS_DB` with an owner-only target directory and `LINKO_MLS_EXPORT_KEY_FILE`. Use `mls.sqlite` as the target filename if that directory will become `LINKO_MLS_STATE_DIR`. Once moving to the new directory and its state key, keep the old installation stopped and retain the original node identity and read key. [Export protocol](../../docs/specs/0004-group-chat-and-e2ee.md#offline-encrypted-mls-export)
+On Linux, the native helper can read the state and read-result keys from an unlocked Secret Service collection. Set `LINKO_MLS_STATE_KEYRING_ENTRY` and `LINKO_MLS_READ_KEYRING_ENTRY` with distinct entry names and keep the configured session bus available to the node. To provision a new state key for device `device-a`, run this command in that session. Use a separate generated key and entry for read results.
+
+```sh
+node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))' |
+  secret-tool store --label 'Linko device-a MLS state' application dsh-linko device device-a entry state-v1
+```
+
+For an existing encrypted installation, import its original 32-byte key by base64url-encoding the existing file and sending that text to the same `secret-tool` command. Use new entry names for newly generated keys. Run `pnpm node:mls-keyring-smoke` on Linux with `dbus-run-session`, `gnome-keyring-daemon`, `gdbus`, and `secret-tool` installed to verify a dedicated test collection. [Key custody protocol](../../docs/specs/0004-group-chat-and-e2ee.md#linux-secret-service-key-custody)
+
+For an offline migration or handover, cleanly stop the node and run `pnpm node:mls:export-state SOURCE_MLS_DB TARGET_MLS_DB` with an owner-only target directory and `LINKO_MLS_EXPORT_KEY_FILE` or `LINKO_MLS_EXPORT_KEYRING_ENTRY`. When an entry is configured, set `LINKO_NODE_ID` to the device that owns it and make that session bus available. Use `mls.sqlite` as the target filename if that directory will become `LINKO_MLS_STATE_DIR`. Once moving to the new directory and its state key, keep the old installation stopped and retain the original node identity and read key. [Export protocol](../../docs/specs/0004-group-chat-and-e2ee.md#offline-encrypted-mls-export)
 
 The coordinator and recipients can repeat their latest exact control command after restart. A delayed recipient accepts the current signed roster, then applies the matching MLS commit before opening the new epoch. The experiment retains zero past application epochs. Inspect `error.reason` to distinguish missing state, an epoch mismatch, and a rejected MLS message. [Decision](../../docs/decisions/0017-restartable-mls-experiment.md)
 
