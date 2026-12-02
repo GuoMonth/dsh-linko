@@ -4,7 +4,6 @@ import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } f
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
 import { GROUP_COMMITS_PATH, MLS_BOOTSTRAP_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
 import { fetchEnvelopes, openProtectedPost } from "../web/dist/api.js";
+import { peerGate } from "./smoke-peer-gate.mjs";
 
 const working = mkdtempSync(join(tmpdir(), "linko-mls-smoke-"));
 const helper = join(import.meta.dirname, "../../native/mls/target/debug/linko-mls");
@@ -65,20 +65,12 @@ function prepare(device) {
   }] }));
 }
 
-async function reservedPorts() {
-  const listeners = devices.map(() => createServer().listen(0, "127.0.0.1"));
-  await Promise.all(listeners.map((server) => once(server, "listening")));
-  const ports = listeners.map((server) => server.address().port);
-  await Promise.all(listeners.map((server) => new Promise((resolve) => server.close(resolve))));
-  return ports;
-}
-
 async function start(device) {
   const file = (name) => join(device.directory, name);
   const child = spawn(process.execPath, [join(import.meta.dirname, "dist/cli.js")], {
     env: {
       LINKO_NODE_ID: device.id, LINKO_DB: device.db, LINKO_PORT: "0",
-      LINKO_PEER_HOST: "127.0.0.1", LINKO_PEER_PORT: String(device.peerPort),
+      LINKO_PEER_HOST: "127.0.0.1", LINKO_PEER_PORT: "0",
       LINKO_TLS_KEY: file("tls.key"), LINKO_TLS_CERT: file("tls.crt"),
       LINKO_PEERS_FILE: file("peers.json"), LINKO_GROUPS_FILE: file("groups.json"),
       LINKO_GROUP_SIGNING_KEY: file("group.key"), LINKO_MLS_HELPER: helper, LINKO_MLS_STATE_DIR: device.state,
@@ -95,13 +87,16 @@ async function start(device) {
     device.base = device.logs.match(/Linko local API listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
   });
   child.stderr.on("data", (part) => { device.logs += part.toString(); });
-  await until("peer listener ready on " + device.id, () => {
-    if (child.exitCode !== null) throw new Error("node exited");
-    return device.base && device.logs.includes("Linko peer listener on");
+  const port = await until("peer listener ready on " + device.id, () => {
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error("node exited");
+    return device.base && device.logs.match(/Linko peer listener on https:\/\/127\.0\.0\.1:(\d+)/)?.[1];
   });
+  device.gate.setTarget(Number(port));
+  device.gate.allow();
 }
 
 async function stop(device, signal = "SIGTERM") {
+  device.gate?.block();
   const child = device.child;
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const closed = once(child, "exit", { signal: AbortSignal.timeout(6000) });
@@ -675,15 +670,16 @@ async function verifyProtectedGroup() {
 }
 
 try {
-  for (const device of devices) prepare(device);
-  const ports = await reservedPorts();
+  for (const device of devices) {
+    prepare(device);
+    device.gate = await peerGate();
+  }
   const secrets = new Map();
-  for (const [index, device] of devices.entries()) device.peerPort = ports[index];
   for (const device of devices) {
     const peers = devices.filter((peer) => peer !== device).map((peer) => {
       const pair = [device.id, peer.id].sort().join(":");
       if (!secrets.has(pair)) secrets.set(pair, randomBytes(32).toString("hex"));
-      return { peerId: peer.id, label: peer.id, endpoint: "https://127.0.0.1:" + peer.peerPort,
+      return { peerId: peer.id, label: peer.id, endpoint: "https://127.0.0.1:" + peer.gate.port,
         certSha256: peer.pin, bearerSecret: secrets.get(pair) };
     });
     ownFile(join(device.directory, "peers.json"), JSON.stringify({ peers }));
@@ -695,5 +691,6 @@ try {
   throw error;
 } finally {
   await Promise.allSettled(devices.map((device) => stop(device, "SIGKILL")));
+  await Promise.allSettled(devices.map((device) => device.gate?.close()));
   rmSync(working, { recursive: true, force: true });
 }

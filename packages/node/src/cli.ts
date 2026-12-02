@@ -53,20 +53,24 @@ const rendezvous = rendezvousServer !== undefined && rendezvousDomain !== undefi
   ? await import("./discovery.js").then(({ RendezvousDiscovery }) =>
     new RendezvousDiscovery(rendezvousServer, rendezvousDomain, process.env.LINKO_DISCOVERY_HELPER))
   : undefined;
+const exchangePath = process.env.LINKO_PEER_EXCHANGE_FILE;
+const peerExchange = exchangePath ? await import("./peer-exchange.js").then(({ PeerExchange, readPeerExchange }) =>
+  new PeerExchange(readPeerExchange(exchangePath, peers))) : undefined;
 const discovery = {
   snapshot: () => ({
     ...(lanDiscovery?.snapshot() ?? { active: false, hints: [] }),
     ...(rendezvous ? { rendezvous: rendezvous.snapshot() } : {}),
+    ...(peerExchange ? { peerExchange: peerExchange.snapshot() } : {}),
   }),
 };
 const localServer = createNodeServer({ store, peerWss, discovery, mls });
-const peerServer = keyPath && certPath ? createPeerServer({ store, peerWss, mls, tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) } }) : null;
+const peerServer = keyPath && certPath ? createPeerServer({ store, peerWss, mls, peerExchange, tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) } }) : null;
 
 let closed = false;
 function shutdown(): void {
   if (closed) return;
   closed = true;
-  const discoveryStopped = Promise.all([lanDiscovery?.close(), rendezvous?.close()]);
+  const discoveryStopped = Promise.all([lanDiscovery?.close(), rendezvous?.close(), peerExchange?.close()]);
   let remaining = peerServer ? 2 : 1;
   const done = () => {
     remaining -= 1;
@@ -83,6 +87,7 @@ localServer.listen(localPort, localHost, () => {
   const actualPort = typeof address === "object" && address ? address.port : localPort;
   console.log(`Linko local API listening on http://${localHost}:${actualPort}`);
   rendezvous?.start();
+  peerExchange?.start();
   if (peerServer) peerServer.listen(peerPort, peerHost, () => {
     const address = peerServer.address();
     const actualPort = typeof address === "object" && address ? address.port : peerPort;

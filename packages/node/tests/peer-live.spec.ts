@@ -1,15 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { PeerExchange, readPeerExchange } from "../src/peer-exchange.js";
 import { PeerLiveSender } from "../src/peer-live.js";
-import { deliverOverHttps, PEER_MESSAGE_BYTES, readJsonBody, record } from "../src/peer-transport.js";
+import { deliverOverHttps, PEER_HINTS_PATH, PEER_MESSAGE_BYTES, postPairedJson, readJsonBody, record } from "../src/peer-transport.js";
 import { createNodeServer, createPeerServer } from "../src/server.js";
 import { NodeStore } from "../src/store.js";
 import type { PeerConfig } from "../src/types.js";
@@ -122,6 +123,51 @@ test("paired nodes reuse one pinned WSS connection in each direction and confirm
   expect(nodeA.getItem(reply).originPeerId).toBe("node-b");
   expect(nodeB.getItem(first).originPeerId).toBe("node-a");
   expect(nodeB.getItem(second).state.actions.approve?.status).toBe("requested");
+});
+
+test("exchanges only explicitly shared hints on pinned HTTPS without pairing or forwarding them", { timeout: 10_000 }, async () => {
+  const reader = peer("node-a", 1, tlsA.pin);
+  const unrelated = { ...peer("unrelated", 1, tlsA.pin), bearerSecret: "unrelated-fixture-pairing" };
+  const candidate = {
+    ...peer("candidate", 1, tlsA.pin),
+    endpoint: "https://192.0.2.15:8788", bearerSecret: "candidate-fixture-pairing",
+  };
+  const publisherPeers = [reader, unrelated, candidate];
+  const publishPath = join(directory, "publisher-exchange.json");
+  writeFileSync(publishPath, JSON.stringify({ shareWith: { "node-a": ["candidate"] } }), { mode: 0o600 });
+  const publisher = new PeerExchange(readPeerExchange(publishPath, publisherPeers));
+  const publisherStore = store("node-b", publisherPeers);
+  const publisherPort = await listen(createPeerServer({ store: publisherStore, tls: tlsB, peerExchange: publisher }));
+  const source = peer("node-b", publisherPort, tlsB.pin);
+  const query = (from: PeerConfig, input: unknown = {}) =>
+    postPairedJson(from, PEER_HINTS_PATH, input, AbortSignal.timeout(6_000), 4096);
+  await expect(query({ ...source, bearerSecret: "unpaired-fixture-secret" })).rejects.toThrow("peer returned 401");
+  await expect(query({ ...source, bearerSecret: unrelated.bearerSecret })).rejects.toThrow("peer returned 404");
+  await expect(query(source, { groupHistory: true })).rejects.toThrow("peer returned 400");
+
+  const readerPath = join(directory, "reader-exchange.json");
+  writeFileSync(readerPath, JSON.stringify({ sources: ["node-b"] }), { mode: 0o600 });
+  const importing = new PeerExchange(readPeerExchange(readerPath, [source]));
+  const readerStore = store("node-a", [source]);
+  try {
+    const readerPort = await listen(createPeerServer({ store: readerStore, tls: tlsA, peerExchange: importing }));
+    const localPort = await listen(createNodeServer({ store: readerStore, discovery: {
+      snapshot: () => ({ active: false, hints: [], peerExchange: importing.snapshot() }),
+    } }));
+    importing.start();
+    const local = (path: string) => fetch(`http://127.0.0.1:${localPort}${path}`).then((response) => response.json());
+    await expect.poll(() => local("/v1/discovery"), { timeout: 8_000 }).toEqual({
+      active: false, hints: [],
+      peerExchange: { active: true, hints: [{ endpoint: "https://192.0.2.15:8788", version: "1" }] },
+    });
+    const paired = record(await local("/v1/peers"))?.peers;
+    expect(paired).toHaveLength(1);
+    expect(paired).toMatchObject([{ peerId: "node-b" }]);
+    await expect(query(source)).rejects.toThrow("peer returned 429");
+    await expect(query(peer("node-a", readerPort, tlsA.pin))).rejects.toThrow("peer returned 404");
+  } finally {
+    await Promise.all([publisher.close(), importing.close()]);
+  }
 });
 
 test("a lost WSS receipt falls back to HTTPS without another inbox item or action decision", async () => {

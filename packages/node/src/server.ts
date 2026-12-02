@@ -7,9 +7,10 @@ import type { LanDiscovery } from "./discovery.js";
 import { LiveHub } from "./live.js";
 import { startMembershipCatchup } from "./membership-catchup.js";
 import type { MlsRuntime } from "./mls-runtime.js";
+import type { PeerExchange } from "./peer-exchange.js";
 import { attachPeerLive, PeerLiveSender } from "./peer-live.js";
 import { MLS_CONTROL_BYTES } from "./mls-envelope.js";
-import { authenticatePeer, createPeerDelivery, deliverOverHttps, DIRECT_DELIVERY_PATH, GROUP_COMMITS_PATH, GROUP_DELIVERY_PATH, MLS_BOOTSTRAP_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, peerReceiptDelayMs, readJsonBody as readBody, record } from "./peer-transport.js";
+import { authenticatePeer, createPeerDelivery, deliverOverHttps, DIRECT_DELIVERY_PATH, GROUP_COMMITS_PATH, GROUP_DELIVERY_PATH, MLS_BOOTSTRAP_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, PEER_HINTS_PATH, peerReceiptDelayMs, readJsonBody as readBody, record } from "./peer-transport.js";
 
 export { isPeerCertificateValid } from "./peer-transport.js";
 
@@ -23,6 +24,7 @@ export interface NodeServerOptions extends NodeStoreOptions {
   peerWss?: boolean;
   discovery?: Pick<LanDiscovery, "snapshot"> | undefined;
   mls?: MlsRuntime | undefined;
+  peerExchange?: PeerExchange | undefined;
 }
 
 function json(res: ServerResponse, status: number, value: unknown, origin?: string, allowedOrigins: readonly string[] = []): void {
@@ -78,15 +80,24 @@ function mutationContentType(req: IncomingMessage): void {
   if (mediaType.trim().toLowerCase() !== "application/json") throw new StoreError("INVALID_CONTENT_TYPE", "mutations require application/json", 415);
 }
 
-async function route(req: IncomingMessage, res: ServerResponse, store: NodeStore, allowedOrigins: readonly string[], peerOnly: boolean, liveHub?: LiveHub, discovery?: NodeServerOptions["discovery"], mls?: MlsRuntime): Promise<void> {
+async function route(
+  req: IncomingMessage, res: ServerResponse, store: NodeStore, allowedOrigins: readonly string[], peerOnly: boolean,
+  liveHub: LiveHub | undefined,
+  { discovery, mls, peerExchange }: Pick<NodeServerOptions, "discovery" | "mls" | "peerExchange">,
+): Promise<void> {
   if (peerOnly) {
     const path = req.url?.split("?", 1)[0];
     if (req.method !== "POST" || (path !== DIRECT_DELIVERY_PATH && path !== GROUP_DELIVERY_PATH
-      && path !== GROUP_COMMITS_PATH && path !== MLS_BOOTSTRAP_PATH && path !== MLS_REMOVAL_PATH && path !== MLS_REJOIN_PATH)) {
+      && path !== GROUP_COMMITS_PATH && path !== PEER_HINTS_PATH && path !== MLS_BOOTSTRAP_PATH && path !== MLS_REMOVAL_PATH && path !== MLS_REJOIN_PATH)) {
       json(res, 404, { error: { code: "NOT_FOUND", message: "peer route not found" } }); return;
     }
     mutationContentType(req);
     const peer = authenticatePeer(store, req.headers.authorization);
+    if (path === PEER_HINTS_PATH) {
+      if (!peerExchange) throw new StoreError("DISCOVERY_NOT_AVAILABLE", "peer hints are unavailable", 404);
+      json(res, 200, peerExchange.serve(peer.peerId, await readBody(req, 1024)));
+      return;
+    }
     if (path === GROUP_COMMITS_PATH) {
       const cursor = await readBody(req, 4096);
       json(res, 200, store.groups.serveCommits(cursor, store.nodeId, peer.peerId));
@@ -268,7 +279,7 @@ export function createNodeServer(options: NodeServerOptions = {}): Server {
   const store = options.store ?? new NodeStore(options);
   const allowedOrigins = options.allowedOrigins ?? (process.env.LINKO_ALLOWED_ORIGINS?.split(",").map((value) => value.trim()).filter(Boolean) ?? ["http://127.0.0.1:4173", "http://localhost:4173"]);
   const liveHub = options.websocket === false ? undefined : new LiveHub({ allowedOrigins, hostAllowed: localHostAllowed, nodeInfo: () => ({ nodeId: store.nodeId, logEpoch: store.logEpoch }) });
-  const server = createServer((req, res) => { route(req, res, store, allowedOrigins, false, liveHub, options.discovery, options.mls).catch((error: unknown) => errorResponse(res, error, typeof req.headers.origin === "string" ? req.headers.origin : undefined, allowedOrigins)); });
+  const server = createServer((req, res) => { route(req, res, store, allowedOrigins, false, liveHub, options).catch((error: unknown) => errorResponse(res, error, typeof req.headers.origin === "string" ? req.headers.origin : undefined, allowedOrigins)); });
   liveHub?.attach(server);
   const unsubscribe = liveHub ? store.onCommit(() => liveHub.notify()) : () => {};
   const stopDelivery = startDeliveryWorker(store, options.peerWss !== false);
@@ -288,7 +299,7 @@ export function createNodeServer(options: NodeServerOptions = {}): Server {
 /** A separate TLS listener for authenticated peer HTTPS and WSS ingress. */
 export function createPeerServer(options: NodeServerOptions & { tls: { key: string | Buffer; cert: string | Buffer } }): HttpsServer {
   const store = options.store ?? new NodeStore(options);
-  const server = createHttpsServer({ key: options.tls.key, cert: options.tls.cert }, (req, res) => { route(req, res, store, [], true, undefined, undefined, options.mls).catch((error: unknown) => errorResponse(res, error)); });
+  const server = createHttpsServer({ key: options.tls.key, cert: options.tls.cert }, (req, res) => { route(req, res, store, [], true, undefined, options).catch((error: unknown) => errorResponse(res, error)); });
   const closeLive = options.peerWss === false ? undefined : attachPeerLive(server, store);
   const close = server.close.bind(server);
   server.close = (callback) => {

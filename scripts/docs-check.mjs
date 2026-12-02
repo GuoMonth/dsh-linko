@@ -49,6 +49,7 @@ const paired = [
   'docs/decisions/0024-automatic-mls-rejoin.md',
   'docs/decisions/0025-automatic-mls-bootstrap.md',
   'docs/decisions/0026-configured-dns-rendezvous.md',
+  'docs/decisions/0027-bounded-peer-exchange.md',
   'experiments/mls-offline/README.md'
 ];
 

@@ -103,7 +103,8 @@ Release requires passing key lifecycle, removal, offline recovery, and relay cip
 The IPv4 discovery prototype uses Rust `mdns-sd` for service publication and browsing. Three containers on two isolated bridges verify that a node with two interfaces publishes and browses on the selected bridge. The test checks untrusted hints, empty peer directories, and service withdrawal. Run it with `pnpm node:discovery-smoke`. [ADR 0016](docs/decisions/0016-lan-discovery-hints.md)
 
 - Configured unicast DNS-SD adds bounded rendezvous hints through a selected resolver using Rust Hickory. The native DNS fixture verifies scope, deduplication, version, and expiry. [ADR 0026](docs/decisions/0026-configured-dns-rendezvous.md)
-- Field validation and bounded peer exchange remain planned.
+- Opt-in peer exchange over paired HTTPS shares selected endpoint hints under explicit authorization, lifetime and polling limits. [ADR 0027](docs/decisions/0027-bounded-peer-exchange.md)
+- Complete representative routed LAN and Wi-Fi validation.
 - Keep discovery, query expansion, and anti-entropy budgets separate; add no application-layer router or payload flooding.
 - Treat the 10,000–20,000 LAN participant envelope as a measurement target, not a supported capacity claim.
 

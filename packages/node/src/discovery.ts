@@ -11,10 +11,10 @@ import { policyRecord } from "./agent-policy.js";
 const MAX_HINTS = 64;
 const MAX_EVENT_BYTES = 2048;
 const STOP_TIMEOUT_MS = 1500;
-const RENDEZVOUS_INTERVAL_MS = 30_000;
-const RENDEZVOUS_JITTER_MS = 5_000;
+const DISCOVERY_INTERVAL_MS = 30_000;
+const DISCOVERY_JITTER_MS = 5_000;
 const RENDEZVOUS_TIMEOUT_MS = 5_000;
-const MAX_RENDEZVOUS_HINTS = 16;
+export const MAX_DISCOVERY_HINTS_PER_SOURCE = 16;
 const MAX_RENDEZVOUS_TTL_MS = 120_000;
 const runHelper = promisify(execFile);
 
@@ -24,7 +24,7 @@ interface BoundInterface {
   netmask: string;
 }
 
-interface Hint {
+export interface Hint {
   endpoint: string;
   version: "1";
 }
@@ -83,20 +83,25 @@ function defaultHelper(): string {
   return fileURLToPath(new URL("../../../native/discovery/target/release/linko-discovery" + suffix, import.meta.url));
 }
 
-interface RendezvousHint extends Hint {
+export interface DiscoveryHint extends Hint {
   expiresAt: number;
 }
 
-export function decodeRendezvousHints(output: string, receivedAt: number): RendezvousHint[] {
-  const packet: unknown = JSON.parse(output);
+export function isRoutedIpv4(address: string): boolean {
+  if (!isIPv4(address)) return false;
+  const first = Number(address.split(".")[0]);
+  return first > 0 && first < 224 && first !== 127 && !address.startsWith("169.254.");
+}
+
+export function decodeDiscoveryHints(packet: unknown, receivedAt: number, maxTtlMs: number): DiscoveryHint[] {
   const hints = policyRecord(packet)?.hints;
-  if (!Array.isArray(hints) || hints.length > MAX_RENDEZVOUS_HINTS) throw new Error("invalid rendezvous response");
-  const byEndpoint = new Map<string, RendezvousHint>();
+  if (!Array.isArray(hints) || hints.length > MAX_DISCOVERY_HINTS_PER_SOURCE) throw new Error("invalid discovery response");
+  const byEndpoint = new Map<string, DiscoveryHint>();
   for (const hint of hints as unknown[]) {
     const { address, port, ttlMs } = policyRecord(hint) ?? {};
-    if (typeof address !== "string" || !isIPv4(address) || typeof port !== "number" || !Number.isInteger(port)
+    if (typeof address !== "string" || !isRoutedIpv4(address) || typeof port !== "number" || !Number.isInteger(port)
       || port < 1 || port > 65_535 || typeof ttlMs !== "number" || !Number.isInteger(ttlMs)
-      || ttlMs < 1 || ttlMs > MAX_RENDEZVOUS_TTL_MS) throw new Error("invalid rendezvous hint");
+      || ttlMs < 1 || ttlMs > maxTtlMs) throw new Error("invalid discovery hint");
     const endpoint = `https://${address}:${port}`;
     const expiresAt = receivedAt + ttlMs;
     const previous = byEndpoint.get(endpoint);
@@ -105,11 +110,44 @@ export function decodeRendezvousHints(output: string, receivedAt: number): Rende
   return [...byEndpoint.values()];
 }
 
-export class RendezvousDiscovery {
+export function liveDiscoveryHints(hints: Iterable<DiscoveryHint>): Hint[] {
+  const now = performance.now();
+  const endpoints = new Set<string>();
+  for (const { endpoint, expiresAt } of hints) if (expiresAt > now) endpoints.add(endpoint);
+  return [...endpoints].sort().map((endpoint) => ({ endpoint, version: "1" }));
+}
+
+export class DiscoveryPoller {
   private readonly shutdown = new AbortController();
-  private hints: RendezvousHint[] = [];
   private timer: NodeJS.Timeout | undefined;
   private pending: Promise<void> | undefined;
+
+  constructor(private readonly refresh: (signal: AbortSignal) => Promise<void>) {}
+
+  start(): void {
+    if (this.timer || this.shutdown.signal.aborted) return;
+    this.schedule(randomInt(DISCOVERY_JITTER_MS));
+  }
+
+  private schedule(delay: number): void {
+    this.timer = setTimeout(() => {
+      this.pending = this.refresh(this.shutdown.signal).finally(() => {
+        this.pending = undefined;
+        if (!this.shutdown.signal.aborted) this.schedule(DISCOVERY_INTERVAL_MS + randomInt(DISCOVERY_JITTER_MS));
+      });
+    }, delay);
+  }
+
+  async close(): Promise<void> {
+    clearTimeout(this.timer);
+    this.shutdown.abort();
+    await this.pending;
+  }
+}
+
+export class RendezvousDiscovery {
+  private readonly poller = new DiscoveryPoller((signal) => this.refresh(signal));
+  private hints: DiscoveryHint[] = [];
   private active = false;
 
   constructor(private readonly server: string, private readonly domain: string, private readonly helper = defaultHelper()) {
@@ -121,41 +159,26 @@ export class RendezvousDiscovery {
     }
   }
 
+  start(): void { this.poller.start(); }
+
   snapshot(): { active: boolean; hints: Hint[] } {
-    const now = performance.now();
-    return { active: this.active, hints: this.hints.filter(({ expiresAt }) => expiresAt > now)
-      .map(({ endpoint, version }) => ({ endpoint, version })) };
-  }
-
-  start(): void {
-    if (this.timer || this.shutdown.signal.aborted) return;
-    this.schedule(randomInt(RENDEZVOUS_JITTER_MS));
-  }
-
-  private schedule(delay: number): void {
-    this.timer = setTimeout(() => {
-      this.pending = this.refresh().finally(() => {
-        this.pending = undefined;
-        if (!this.shutdown.signal.aborted) this.schedule(RENDEZVOUS_INTERVAL_MS + randomInt(RENDEZVOUS_JITTER_MS));
-      });
-    }, delay);
+    return { active: this.active, hints: liveDiscoveryHints(this.hints) };
   }
 
   async close(): Promise<void> {
-    clearTimeout(this.timer);
-    this.shutdown.abort();
     this.active = false;
     this.hints = [];
-    await this.pending;
+    await this.poller.close();
   }
 
-  private async refresh(): Promise<void> {
+  private async refresh(signal: AbortSignal): Promise<void> {
     try {
       const { stdout } = await runHelper(resolve(this.helper), ["--rendezvous", this.server, this.domain], {
-        env: {}, signal: this.shutdown.signal, timeout: RENDEZVOUS_TIMEOUT_MS, maxBuffer: 8192, encoding: "utf8",
+        env: {}, signal, timeout: RENDEZVOUS_TIMEOUT_MS, maxBuffer: 8192, encoding: "utf8",
       });
-      if (this.shutdown.signal.aborted) return;
-      this.hints = decodeRendezvousHints(stdout, performance.now());
+      if (signal.aborted) return;
+      const packet: unknown = JSON.parse(stdout);
+      this.hints = decodeDiscoveryHints(packet, performance.now(), MAX_RENDEZVOUS_TTL_MS);
       this.active = true;
     } catch {
       this.active = false;

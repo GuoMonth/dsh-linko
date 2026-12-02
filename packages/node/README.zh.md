@@ -119,6 +119,19 @@ node.mesh.example.                 60 IN A   192.0.2.10
 
 通过回环 `GET /v1/discovery` 查看 `rendezvous` 快照。提示按 DNS 记录的生命周期过期。继续使用既有证书和 Bearer 配置配对端点。 [Rendezvous 协议](../../docs/specs/0003-lan-sync-and-transport.zh.md#配置式-dns-rendezvous)
 
+## 有界 Peer 交换
+
+将 `LINKO_PEER_EXCHANGE_FILE` 设为如下仅所有者可读的 JSON 文件。设备 ID 对应配对配置中的条目。节点通过 TLS Peer 监听器提供已授权的共享。
+
+```json
+{
+  "sources": ["device:trusted-source"],
+  "shareWith": { "device:reader": ["device:known-endpoint"] }
+}
+```
+
+通过回环 `GET /v1/discovery` 查看建议性的 `peerExchange` 快照。对公布的端点，继续由正常的显式配对建立信任。 [Peer 交换协议](../../docs/specs/0003-lan-sync-and-transport.zh.md#有界-peer-交换)
+
 ## 可重启 MLS 实验
 
 在 Linux 或 macOS 上运行 `pnpm node:mls-smoke`。构建需要 Rust 和用于内置 SQLite 的 C 编译器，测试用 OpenSSL 生成证书。用例在回环启动三个配对节点，分别使用临时数据库，验证初始化和签名移除。用 `pnpm node:mls:build` 单独构建辅助进程。

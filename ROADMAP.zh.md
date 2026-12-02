@@ -103,7 +103,8 @@
 IPv4 发现原型使用 Rust `mdns-sd` 公布和浏览服务。两个隔离网桥上的三个容器验证双网卡节点只在指定网桥公布和浏览。用例覆盖非信任提示、空 Peer 目录和服务撤回。使用 `pnpm node:discovery-smoke` 运行。 [ADR 0016](docs/decisions/0016-lan-discovery-hints.zh.md)
 
 - 配置式单播 DNS-SD 通过指定解析器和 Rust Hickory 提供有界 rendezvous 提示。原生 DNS 用例验证范围、去重、版本与过期。 [ADR 0026](docs/decisions/0026-configured-dns-rendezvous.zh.md)
-- 实地验证和有界 Peer 交换仍在计划中。
+- 可选的配对 HTTPS Peer 交换按显式授权共享指定端点提示，并限制有效期和轮询速率。 [ADR 0027](docs/decisions/0027-bounded-peer-exchange.zh.md)
+- 完成代表性路由局域网和 Wi-Fi 的实地验证。
 - 分开发现、查询扩展和反熵预算；不增加应用层路由器或正文洪泛。
 - 将 1 万至 2 万局域网参与者作为测量目标，不作为已支持容量声明。
 
