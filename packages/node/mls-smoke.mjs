@@ -17,7 +17,8 @@ const working = mkdtempSync(join(tmpdir(), "linko-mls-smoke-"));
 const helper = join(import.meta.dirname, "../../native/mls/target/debug/linko-mls");
 const automatic = !process.argv.includes("--manual");
 const automaticRejoin = process.argv.includes("--auto-rejoin");
-const automaticBootstrap = process.argv.includes("--auto-bootstrap");
+const keyring = process.argv.includes("--keyring");
+const automaticBootstrap = process.argv.includes("--auto-bootstrap") || keyring;
 const groupId = "group:protected-fixture";
 const signer = { principalId: "person:authority", deviceId: "device-authority" };
 const authority = generateKeyPairSync("ed25519");
@@ -36,13 +37,28 @@ function publicPem(keys) {
   return keys.publicKey.export({ type: "spki", format: "pem" });
 }
 
+function storeKeyringKey(device, entry) {
+  execFileSync(process.env.LINKO_TEST_SECRET_TOOL ?? "secret-tool", [
+    "store", "--label", "Linko isolated integration fixture",
+    "application", "dsh-linko", "device", device.id, "entry", entry,
+  ], { input: randomBytes(32).toString("base64url"), stdio: ["pipe", "ignore", "pipe"], timeout: 5000 });
+}
+
 function prepare(device) {
   mkdirSync(device.directory, { mode: 0o700 });
   device.state = join(device.directory, device === fresh ? "mls state #?" : "mls");
   mkdirSync(device.state, { mode: 0o700 });
   device.db = join(device.directory, "node.sqlite");
-  device.readKeyPath = join(device.directory, "read.key");
-  ownFile(device.readKeyPath, randomBytes(32));
+  if (keyring && device === b) {
+    assert.ok(process.env.LINKO_TEST_KEYRING_CONTROL && process.env.DBUS_SESSION_BUS_ADDRESS);
+    device.stateKeyringEntry = "state";
+    device.readKeyringEntry = "read";
+    storeKeyringKey(device, device.stateKeyringEntry);
+    storeKeyringKey(device, device.readKeyringEntry);
+  } else {
+    device.readKeyPath = join(device.directory, "read.key");
+    ownFile(device.readKeyPath, randomBytes(32));
+  }
   if (device === fresh) {
     device.stateKeyPath = join(device.directory, "state.key");
     ownFile(device.stateKeyPath, randomBytes(32));
@@ -74,7 +90,11 @@ async function start(device) {
       LINKO_TLS_KEY: file("tls.key"), LINKO_TLS_CERT: file("tls.crt"),
       LINKO_PEERS_FILE: file("peers.json"), LINKO_GROUPS_FILE: file("groups.json"),
       LINKO_GROUP_SIGNING_KEY: file("group.key"), LINKO_MLS_HELPER: helper, LINKO_MLS_STATE_DIR: device.state,
-      LINKO_MLS_READ_KEY_FILE: device.readKeyPath,
+      ...(device.readKeyPath ? { LINKO_MLS_READ_KEY_FILE: device.readKeyPath } : {}),
+      ...(device.stateKeyringEntry ? {
+        LINKO_MLS_STATE_KEYRING_ENTRY: device.stateKeyringEntry,
+        LINKO_MLS_READ_KEYRING_ENTRY: device.readKeyringEntry, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+      } : {}),
       ...(device.stateKeyPath ? { LINKO_MLS_STATE_KEY_FILE: device.stateKeyPath } : {}),
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -478,6 +498,62 @@ async function verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, old
   console.log("A retained device caught up across removal and rejoin after restarting, and the fresh device joined through its scoped Welcome");
 }
 
+async function verifyKeyringHandover(bootstrap, eventId, content) {
+  await stop(b);
+  const source = join(b.state, "mls.sqlite");
+  const original = readFileSync(source);
+  assert.notEqual(original.subarray(0, 16).toString("ascii"), "SQLite format 3\0");
+  const originalEntry = b.stateKeyringEntry;
+  b.stateKeyringEntry = "unavailable";
+  await start(b);
+  const statusPath = "/v1/groups/mls?groupId=" + encodeURIComponent(groupId);
+  await until("missing keyring entry is refused", async () =>
+    (await request(b, statusPath, undefined, 409)).error.reason === "keyring_entry_unavailable");
+  await stop(b);
+  assert.deepEqual(readFileSync(source), original);
+
+  const targetDirectory = join(b.directory, "keyring-export");
+  mkdirSync(targetDirectory, { mode: 0o700 });
+  const target = join(targetDirectory, "mls.sqlite");
+  const exportEntry = "exported-state";
+  storeKeyringKey(b, exportEntry);
+  const result = execFileSync(process.execPath, [join(import.meta.dirname, "mls-state-export.mjs"), source, target], {
+    env: {
+      DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS, LINKO_NODE_ID: b.id,
+      LINKO_MLS_STATE_KEYRING_ENTRY: originalEntry, LINKO_MLS_EXPORT_KEYRING_ENTRY: exportEntry,
+    },
+    encoding: "utf8", timeout: 10_000,
+  });
+  assert.deepEqual(JSON.parse(result), { exported: true, epochs: 1 });
+  assert.deepEqual(readFileSync(source), original);
+  b.state = targetDirectory;
+  b.stateKeyringEntry = exportEntry;
+  await start(b);
+  await observeReady(b, bootstrap);
+  assert.deepEqual(await control(b, "open", bootstrap, { eventId }), { content });
+
+  const readEntry = b.readKeyringEntry;
+  await stop(b);
+  b.readKeyringEntry = exportEntry;
+  await start(b);
+  await observeReady(b, bootstrap);
+  assert.equal((await control(b, "open", bootstrap, { eventId }, 409)).error.reason, "key_reuse");
+  await stop(b);
+  b.readKeyringEntry = readEntry;
+  await start(b);
+  await observeReady(b, bootstrap);
+
+  execFileSync("gdbus", [
+    "call", "--session", "--dest", "org.freedesktop.secrets", "--object-path", "/org/freedesktop/secrets",
+    "--method", "org.freedesktop.Secret.Service.Lock", "['/org/freedesktop/secrets/collection/login']",
+  ], { stdio: "ignore", timeout: 5000 });
+  const sealed = readFileSync(target);
+  await until("locked keyring stays closed", async () =>
+    (await control(b, "open", bootstrap, { eventId }, 409)).error.reason === "keyring_entry_locked");
+  assert.deepEqual(readFileSync(target), sealed);
+  console.log("The isolated Secret Service protected MLS state and read keys through restart, offline export, and collection lock");
+}
+
 async function verifyAutomaticBootstrap() {
   await Promise.all([a, b].map(start));
   const bootstrap = initialRoster();
@@ -517,6 +593,7 @@ async function verifyAutomaticBootstrap() {
   for (const device of [b, c]) {
     assert.deepEqual(await control(device, "open", bootstrap, { eventId: sent.eventId }), { content });
   }
+  if (keyring) await verifyKeyringHandover(bootstrap, sent.eventId, content);
   const removal = membership(2, bootstrap.commitHash, [{ kind: "remove", principalId: c.principal, deviceId: c.id }]);
   await request(a, "/v1/groups/membership", removal);
   await assert.rejects(pullBootstrap(b, a, bootstrap), { message: "peer returned 409" });

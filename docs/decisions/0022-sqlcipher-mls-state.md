@@ -6,6 +6,8 @@ Accepted as an opt-in storage profile for the MLS helper.
 
 ADR 0023 specifies verified offline export and handover. [Encrypted export](0023-encrypted-mls-state-export.md)
 
+ADR 0028 adds optional Linux keyring custody for the same SQLCipher key. [Secret Service custody](0028-mls-secret-service-custody.md)
+
 ## Decision
 
 Use rusqlite with bundled SQLCipher and vendored OpenSSL for page encryption. OpenMLS keeps using its SQLite provider on the same connection as the signed-head journal and read cache. A protected installation opens a new state file with a separately provisioned 32-byte key from an owner-only file. Supply the key through the helper's stdin, validate it before migrations or writes, and keep it distinct from the read-result key.

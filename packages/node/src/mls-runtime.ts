@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { policyRecord } from "./agent-policy.js";
 import type { MlsBootstrap, MlsRejoin, MlsRemoval } from "./group-membership.js";
 import { MLS_CONTROL_BYTES, MLS_ENVELOPE_FORMAT, mlsCiphertext, mlsEnvelope } from "./mls-envelope.js";
-import { readMlsKeyFile } from "./mls-key-file.js";
+import { mlsHelperEnvironment, readMlsKeyFile, type MlsKeySource } from "./mls-key-file.js";
 import { MLS_BOOTSTRAP_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./peer-transport.js";
 import { StoreError } from "./store-error.js";
 import type { NodeStore } from "./store.js";
@@ -22,7 +22,7 @@ export class MlsRuntime {
     private readonly helper: string,
     directory: string,
     key: KeyObject | undefined,
-    private readonly keyFiles: { read?: string | undefined; state?: string | undefined } = {},
+    private readonly keySources: { read?: MlsKeySource; state?: MlsKeySource } = {},
   ) {
     const state = lstatSync(directory);
     if (!state.isDirectory() || (state.mode & 0o077) !== 0 || state.uid !== process.getuid?.()) {
@@ -215,12 +215,18 @@ export class MlsRuntime {
     if (!jwk.d || !jwk.x || roster.members.find((member) => member.deviceId === store.nodeId)?.publicKey !== jwk.x) {
       throw new StoreError("GROUP_SIGNING_KEY_REQUIRED", "MLS requires the provisioned local signing key", 403);
     }
-    const readKey = command.operation === "open" ? readMlsKeyFile(this.keyFiles.read, "read") : undefined;
-    const stateKey = this.keyFiles.state ? readMlsKeyFile(this.keyFiles.state, "state") : undefined;
+    const reading = command.operation === "open";
+    const readKeyringEntry = reading ? this.keySources.read?.keyringEntry : undefined;
+    const stateKeyringEntry = this.keySources.state?.keyringEntry;
+    const readKey = reading && readKeyringEntry === undefined ? readMlsKeyFile(this.keySources.read?.file, "read") : undefined;
+    const stateKey = this.keySources.state?.file ? readMlsKeyFile(this.keySources.state.file, "state") : undefined;
     if (readKey !== undefined && readKey === stateKey) {
       throw new StoreError("MLS_KEY_REUSE", "MLS state and read keys must differ", 409);
     }
-    const result = await this.call({ ...roster, ...command, readKey, stateKey, deviceId: store.nodeId, signingSeed: jwk.d });
+    const result = await this.call({
+      ...roster, ...command, readKey, stateKey, readKeyringEntry, stateKeyringEntry,
+      deviceId: store.nodeId, signingSeed: jwk.d,
+    });
     if (store.isClosed) throw new StoreError("MLS_HELPER_FAILED", "node is closing", 503);
     store.groups.mlsRoster(groupId, store.nodeId, headHash, removal);
     return { roster: { ...roster, principalId }, result };
@@ -266,7 +272,8 @@ export class MlsRuntime {
       return await new Promise((accept, reject) => {
         const fail = () => reject(new StoreError("MLS_HELPER_FAILED", "MLS helper could not complete the operation", 503));
         const child = execFile(resolve(this.helper), [this.statePath], {
-          env: {}, timeout: 5000, killSignal: "SIGKILL", maxBuffer: MAX_REQUEST,
+          env: mlsHelperEnvironment(command.readKeyringEntry !== undefined || command.stateKeyringEntry !== undefined),
+          timeout: 5000, killSignal: "SIGKILL", maxBuffer: MAX_REQUEST,
         }, (error, stdout) => {
           if (error) { fail(); return; }
           let response: Record<string, unknown> | null;

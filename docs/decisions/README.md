@@ -31,3 +31,4 @@ Decision records capture choices that affect the product boundary, protocol, or 
 - [0025 Automatic MLS bootstrap](0025-automatic-mls-bootstrap.md)
 - [0026 Configured DNS rendezvous](0026-configured-dns-rendezvous.md)
 - [0027 Bounded peer exchange](0027-bounded-peer-exchange.md)
+- [0028 MLS key custody with Secret Service](0028-mls-secret-service-custody.md)

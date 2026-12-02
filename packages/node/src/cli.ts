@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { readGroupProfiles, readGroupSigningKey } from "./group-membership.js";
+import { mlsKeySource } from "./mls-key-file.js";
 import { MlsRuntime } from "./mls-runtime.js";
 import { createNodeServer, createPeerServer } from "./server.js";
 import { NodeStore, readActionGrants, readPeerConfig } from "./store.js";
@@ -24,8 +25,8 @@ if (Boolean(mlsHelper) !== Boolean(mlsDirectory)) {
 }
 const mls = mlsHelper && mlsDirectory
   ? new MlsRuntime(mlsHelper, mlsDirectory, groupSigningKey, {
-    read: process.env.LINKO_MLS_READ_KEY_FILE,
-    state: process.env.LINKO_MLS_STATE_KEY_FILE,
+    read: mlsKeySource(process.env.LINKO_MLS_READ_KEY_FILE, process.env.LINKO_MLS_READ_KEYRING_ENTRY),
+    state: mlsKeySource(process.env.LINKO_MLS_STATE_KEY_FILE, process.env.LINKO_MLS_STATE_KEYRING_ENTRY),
   })
   : undefined;
 if (!mls && groupProfiles.some((profile) => profile.mlsBootstrapCatchup || profile.mlsRemovalCatchup)) {

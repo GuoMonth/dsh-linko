@@ -15,6 +15,7 @@ use std::{
 use tls_codec::Deserialize as TlsDeserialize;
 
 mod read_cache;
+mod secret_service_keys;
 mod state_database;
 mod state_export;
 use read_cache::{ReadCache, ReadScope};
@@ -72,6 +73,8 @@ struct Request {
     device_id: String,
     signing_seed: String,
     state_key: Option<String>,
+    state_keyring_entry: Option<String>,
+    read_keyring_entry: Option<String>,
     members: Vec<DeviceKey>,
     #[serde(flatten)]
     command: Command,
@@ -115,7 +118,7 @@ enum Command {
         #[serde(rename = "eventId")]
         event_id: String,
         #[serde(rename = "readKey")]
-        read_key: String,
+        read_key: Option<String>,
     },
 }
 
@@ -443,7 +446,12 @@ impl Request {
         self.save_epoch(db, response)
     }
 
-    fn message(&self, provider: &Provider, signer: &SignatureKeyPair) -> Result<Value> {
+    fn message(
+        &self,
+        provider: &Provider,
+        signer: &SignatureKeyPair,
+        read_key: Option<&str>,
+    ) -> Result<Value> {
         let epoch = self.epoch(provider.db)?.ok_or("state_required")?;
         let mut group = self.load(provider)?;
         if epoch.sequence != self.sequence
@@ -469,7 +477,7 @@ impl Request {
                 sender,
                 ciphertext,
                 event_id,
-                read_key,
+                ..
             } => {
                 if !event_id.strip_prefix("sha256:").is_some_and(|hash| {
                     hash.len() == 64
@@ -492,7 +500,7 @@ impl Request {
                     provider.crypto(),
                     scope,
                     ciphertext,
-                    read_key,
+                    read_key.ok_or("read_key_required")?,
                     read_cache::now()?,
                 )?;
                 if let Some(bytes) = cache.get()? {
@@ -627,7 +635,7 @@ impl Request {
         Ok(json!({ (field): artifact }))
     }
 
-    fn execute(&self, provider: &Provider) -> Result<Value> {
+    fn execute(&self, provider: &Provider, read_key: Option<&str>) -> Result<Value> {
         if !(2..=3).contains(&self.members.len())
             || self.sequence == 0
             || !self
@@ -668,7 +676,9 @@ impl Request {
                 self.export_current_control(provider)
             }
             Command::ExportRemoval => self.export_removal(provider),
-            Command::Encrypt { .. } | Command::Open { .. } => self.message(provider, &signer),
+            Command::Encrypt { .. } | Command::Open { .. } => {
+                self.message(provider, &signer, read_key)
+            }
         }
     }
 }
@@ -686,7 +696,30 @@ fn run() -> Result<Value> {
     }
     let request: Request =
         serde_json::from_reader(io::stdin().take(MAX_INPUT)).map_err(|_| "invalid_request")?;
-    let mut db = state_database::open(Path::new(&path), request.state_key.as_deref())?;
+    let state_key = secret_service_keys::resolve(
+        &request.device_id,
+        request.state_key.as_deref(),
+        request.state_keyring_entry.as_deref(),
+    )?;
+    let read_key = if let Command::Open { read_key, .. } = &request.command {
+        let key = secret_service_keys::resolve(
+            &request.device_id,
+            read_key.as_deref(),
+            request.read_keyring_entry.as_deref(),
+        )?
+        .ok_or("read_key_required")?;
+        if state_key
+            .as_ref()
+            .is_some_and(|state| state.as_str() == key.as_str())
+        {
+            return Err("key_reuse");
+        }
+        Some(key)
+    } else {
+        None
+    };
+    let mut db =
+        state_database::open(Path::new(&path), state_key.as_ref().map(|key| key.as_str()))?;
     SqliteStorageProvider::<JsonCodec, _>::new(&mut db)
         .run_migrations()
         .map_err(|_| "storage_failed")?;
@@ -708,7 +741,7 @@ fn run() -> Result<Value> {
         crypto: RustCrypto::default(),
         storage: SqliteStorageProvider::new(&*tx),
     };
-    let response = request.execute(&provider)?;
+    let response = request.execute(&provider, read_key.as_ref().map(|key| key.as_str()))?;
     tx.commit().map_err(|_| "storage_failed")?;
     Ok(response)
 }

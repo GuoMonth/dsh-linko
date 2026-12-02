@@ -58,6 +58,12 @@ jobs:
           cargo test --locked --manifest-path native/mls/Cargo.toml --bin linko-mls
           pnpm group:mls-prototype
           pnpm node:mls-smoke
+      - name: Linux Secret Service integration
+        if: matrix.node == '24.22.3'
+        run: |
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends dbus-daemon gnome-keyring libglib2.0-bin libsecret-tools
+          pnpm node:mls-keyring-smoke
       - run: pnpm bridge:contract:smoke
       - run: pnpm web:smoke
       - run: pnpm web:live-smoke

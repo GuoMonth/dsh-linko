@@ -1,6 +1,21 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { StoreError } from "./store-error.js";
 
+export interface MlsKeySource {
+  readonly file?: string | undefined;
+  readonly keyringEntry?: string | undefined;
+}
+
+export function mlsKeySource(file: string | undefined, keyringEntry: string | undefined): MlsKeySource {
+  if (file !== undefined && keyringEntry !== undefined) throw new TypeError("MLS key has more than one configured source");
+  return { file, keyringEntry };
+}
+
+export function mlsHelperEnvironment(keyring: boolean): NodeJS.ProcessEnv {
+  const address = process.env.DBUS_SESSION_BUS_ADDRESS;
+  return keyring && address ? { DBUS_SESSION_BUS_ADDRESS: address } : {};
+}
+
 export function readMlsKeyFile(path: string | undefined, purpose: "read" | "state" | "export"): string {
   const unavailable = new StoreError(
     `MLS_${purpose.toUpperCase()}_KEY_UNAVAILABLE`,

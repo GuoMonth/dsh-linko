@@ -1,4 +1,4 @@
-use crate::{MAX_INPUT, Result, state_database};
+use crate::{MAX_INPUT, Result, secret_service_keys, state_database};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,20 +14,35 @@ use url::Url;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Keys {
+    device_id: Option<String>,
     source_key: Option<String>,
-    target_key: String,
+    source_keyring_entry: Option<String>,
+    target_key: Option<String>,
+    target_keyring_entry: Option<String>,
 }
 
 pub fn run(source: &Path, target: &Path) -> Result<Value> {
     let keys: Keys =
         serde_json::from_reader(io::stdin().take(MAX_INPUT)).map_err(|_| "invalid_request")?;
-    let source_key = keys
-        .source_key
-        .as_deref()
+    let device_id = keys.device_id.as_deref().unwrap_or_default();
+    let source_material = secret_service_keys::resolve(
+        device_id,
+        keys.source_key.as_deref(),
+        keys.source_keyring_entry.as_deref(),
+    )?;
+    let target_material = secret_service_keys::resolve(
+        device_id,
+        keys.target_key.as_deref(),
+        keys.target_keyring_entry.as_deref(),
+    )?
+    .ok_or("export_key_required")?;
+    let source_key = source_material
+        .as_ref()
+        .map(|key| key.as_str())
         .map(state_database::decode_key)
         .transpose()?
         .unwrap_or_default();
-    let target_key = state_database::decode_key(&keys.target_key)?;
+    let target_key = state_database::decode_key(&target_material)?;
     let source_meta = symlink_metadata(source).map_err(|_| "source_unavailable")?;
     let parent = target.parent().ok_or("export_path_required")?;
     let parent_meta = symlink_metadata(parent).map_err(|_| "export_path_required")?;
@@ -92,7 +107,7 @@ pub fn run(source: &Path, target: &Path) -> Result<Value> {
         .map_err(|_| "export_failed")?;
     drop(db);
 
-    let validation = state_database::open(temporary.path(), Some(&keys.target_key))
+    let validation = state_database::open(temporary.path(), Some(&target_material))
         .map_err(|_| "export_validation_failed")?;
     let integrity = validation
         .query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))

@@ -93,7 +93,8 @@ The offline experiment uses OpenMLS 0.9.2 to exercise serialized Welcome, missed
 - Opt-in MLS rejoin delivers a scoped Welcome to the fresh device. A retained device that missed removal and rejoin recovers both control commits in order after restart. [ADR 0024](docs/decisions/0024-automatic-mls-rejoin.md)
 - The web inbox opens received protected posts on request through the local node. The integration checks a pending epoch, successful opening, and an unavailable old epoch. [Web inbox behavior](docs/specs/0004-group-chat-and-e2ee.md#protected-posts-in-the-web-inbox)
 - Optional automatic bootstrap transfers initial OpenMLS artifacts over paired HTTPS and waits for offline invitees. The fixture checks durable KeyPackages, Welcome, and delivery after restart. [ADR 0025](docs/decisions/0025-automatic-mls-bootstrap.md)
-- Define control delivery beyond this rejoin profile, retained history, stale backup recovery, and protected key custody before release.
+- Optional Linux Secret Service custody keeps named state and read keys in the OS keyring. A private GNOME keyring fixture covers reads, offline export, and a locked collection. [ADR 0028](docs/decisions/0028-mls-secret-service-custody.md)
+- Define control delivery beyond this rejoin profile, retained history, and stale backup recovery before release.
 - Verify ciphertext-only relay storage and client recovery when the relay is unavailable.
 
 Release requires passing key lifecycle, removal, offline recovery, and relay ciphertext tests.
