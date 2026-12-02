@@ -4,6 +4,8 @@
 
 接受用于可选的三台设备减为两台设备的 MLS 实验。
 
+ADR 0019 为当前纪元增加本地读取重试。 [可重试读取](0019-retryable-mls-reads.zh.md)
+
 ## 决策
 
 通过各群的 `mlsRemovalCatchup` 启用自动补取。通过本地管理 API 传递初始化用的 KeyPackage 和 Welcome。协调者加入纪元 1 后，接受序号 2 的签名名单并移除另一台设备时，用 OpenMLS 创建移除提交。提交与新 MLS 纪元写入同一个 SQLite 事务。重启后从存储读取同一结果。

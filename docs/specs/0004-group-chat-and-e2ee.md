@@ -68,6 +68,12 @@ On the paired HTTPS listener, `POST /v1/peer/mls-removal` takes `{groupId, seque
 
 Loopback `GET /v1/groups/mls` accepts either `groupId` or the `eventId` of a received protected post. It reports `waiting_roster` before a signed roster is available, `waiting_mls` while the helper is behind, `ready` at the matching epoch, and `blocked` for a known fork or inconsistent head. A received post at an older signed head reports `old_epoch`, even when still unread. Its ciphertext remains in the event log. `ready` indicates the epoch can attempt an open. OpenMLS still checks individual messages and rejects replay. [Recovery decision](../decisions/0018-automatic-mls-removal-catchup.md)
 
+## Retryable MLS reads
+
+On loopback, `POST /v1/groups/mls` with `operation: "open"` accepts a received protected `eventId`. The node checks the current signed roster and the original paired origin. A successful first open atomically commits the MLS receive state and locally encrypted result. Within 15 minutes the same event can return the same content after a lost response or process restart. OpenMLS still rejects another event that replays the same wire message.
+
+Set `LINKO_MLS_READ_KEY_FILE` to a regular, owner-only file containing a separately generated 32-byte key. When the key is missing or unusable, open reports `MLS_READ_KEY_UNAVAILABLE`. A different key reports `read_key_mismatch` as the operation's reason. A failed write rolls back consumption. The helper admits up to 128 cached results per node, never evicts live results to admit a new read, and reports `read_cache_full` before consumption when the budget is exhausted. An expired result can no longer restore its content through open. [Local read decision](../decisions/0019-retryable-mls-reads.md)
+
 ## Evidence before release
 
 Separate the delivery milestone from the E2EE milestone. The 500 profile needs 2/50/200/500-principal tests at the actual supported device count. Record p95 latency, sender/receiver bytes, queue depth, connection count, receipt amplification, and recovery time.

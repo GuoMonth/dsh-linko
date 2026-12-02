@@ -105,7 +105,9 @@ Send JSON to loopback `POST /v1/groups/mls`. Include `groupId`, the current sign
 | `remove` | The coordinator applies a newly accepted signed removal and returns `commit`. |
 | `apply` | Retained devices apply that `commit` after accepting the new roster and receive their `epoch`. |
 | `encrypt` | Supply JSON `content` of up to 64 KiB. Submit the returned `envelope` unchanged through `POST /v1/groups/send`. Reuse that envelope and command ID for a delivery retry. |
-| `open` | Supply `operation` and the received `eventId`. The current epoch opens the event once and returns `content`. |
+| `open` | Supply `operation` and the received `eventId`. The current epoch returns `content`. Retry with the same ID within 15 minutes. |
+
+To enable opening received posts, set `LINKO_MLS_READ_KEY_FILE` to a private 32-byte key file separate from `mls.sqlite`. For a new installation, generate the file once with `(umask 077; openssl rand -out /path/to/read.key 32)` in an owner-only directory. Preserve the original file across restarts. The node continues to run with the file absent and explicitly rejects open until the key is available. [Read retry protocol](../../docs/specs/0004-group-chat-and-e2ee.md#retryable-mls-reads)
 
 The coordinator and recipients can repeat their latest exact control command after restart. A delayed recipient accepts the current signed roster, then applies the matching MLS commit before opening the new epoch. The experiment retains zero past application epochs. Inspect `error.reason` to distinguish missing state, an epoch mismatch, and a rejected MLS message. [Decision](../../docs/decisions/0017-restartable-mls-experiment.md)
 

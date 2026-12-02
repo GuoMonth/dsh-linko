@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import type { KeyObject } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { policyRecord } from "./agent-policy.js";
 import type { MlsRemoval } from "./group-membership.js";
@@ -18,7 +18,7 @@ export class MlsRuntime {
   private readonly statePath: string;
   private readonly key: KeyObject;
 
-  constructor(private readonly helper: string, directory: string, key: KeyObject | undefined) {
+  constructor(private readonly helper: string, directory: string, key: KeyObject | undefined, private readonly readKeyPath?: string) {
     const state = lstatSync(directory);
     if (!state.isDirectory() || (state.mode & 0o077) !== 0 || state.uid !== process.getuid?.()) {
       throw new TypeError("MLS state must use a private directory owned by this user");
@@ -38,7 +38,7 @@ export class MlsRuntime {
       const post = this.receivedPost(store, input.eventId);
       groupId = post.groupId;
       headHash = post.headHash;
-      command = { operation: "open", ciphertext: post.ciphertext, sender: post.sender };
+      command = { operation: "open", ciphertext: post.ciphertext, sender: post.sender, eventId: post.eventId };
     } else {
       command = this.command(input);
     }
@@ -50,6 +50,27 @@ export class MlsRuntime {
     return result;
   }
 
+  private readKey(): string {
+    const unavailable = () => new StoreError("MLS_READ_KEY_UNAVAILABLE", "MLS open needs a private 32-byte local read key", 409);
+    if (!this.readKeyPath) throw unavailable();
+    let fd: number | undefined;
+    const bytes = Buffer.alloc(33);
+    try {
+      fd = openSync(this.readKeyPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size !== 32 || (stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.()) {
+        throw unavailable();
+      }
+      if (readSync(fd, bytes, 0, bytes.length, null) !== 32) throw unavailable();
+      return bytes.subarray(0, 32).toString("base64url");
+    } catch {
+      throw unavailable();
+    } finally {
+      bytes.fill(0);
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+
   private receivedPost(store: NodeStore, eventId: unknown) {
     if (typeof eventId !== "string") throw new StoreError("INVALID_INPUT", "an inbox event ID is required");
     const item = store.getItem(eventId);
@@ -59,7 +80,7 @@ export class MlsRuntime {
       || typeof group?.groupId !== "string" || typeof group.sequence !== "number" || typeof group.headHash !== "string") {
       throw new StoreError("MLS_RECEIVED_POST_REQUIRED", "a received protected group post is required", 409);
     }
-    return { groupId: group.groupId, sequence: group.sequence, headHash: group.headHash, ciphertext: body.ciphertext, sender: item.originPeerId };
+    return { eventId: item.eventId, groupId: group.groupId, sequence: group.sequence, headHash: group.headHash, ciphertext: body.ciphertext, sender: item.originPeerId };
   }
 
   async status(store: NodeStore, groupId: string | null, eventId: string | null): Promise<Record<string, unknown>> {
@@ -117,7 +138,8 @@ export class MlsRuntime {
     if (!jwk.d || !jwk.x || roster.members.find((member) => member.deviceId === store.nodeId)?.publicKey !== jwk.x) {
       throw new StoreError("GROUP_SIGNING_KEY_REQUIRED", "MLS requires the provisioned local signing key", 403);
     }
-    const result = await this.call({ ...roster, ...command, deviceId: store.nodeId, signingSeed: jwk.d });
+    const readKey = command.operation === "open" ? { readKey: this.readKey() } : {};
+    const result = await this.call({ ...roster, ...command, ...readKey, deviceId: store.nodeId, signingSeed: jwk.d });
     if (store.isClosed) throw new StoreError("MLS_HELPER_FAILED", "node is closing", 503);
     store.groups.mlsRoster(groupId, store.nodeId, headHash);
     return { roster: { ...roster, principalId }, result };

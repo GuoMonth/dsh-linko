@@ -16,6 +16,9 @@ use std::{
 };
 use tls_codec::Deserialize as TlsDeserialize;
 
+mod read_cache;
+use read_cache::{ReadCache, ReadScope};
+
 const SUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
 const MAX_INPUT: u64 = 512 * 1024;
 const MAX_CONTENT: usize = 64 * 1024;
@@ -83,14 +86,29 @@ struct DeviceKey {
 #[serde(tag = "operation", rename_all = "snake_case")]
 enum Command {
     KeyPackage,
-    Create { packages: Vec<String> },
-    Join { welcome: String },
+    Create {
+        packages: Vec<String>,
+    },
+    Join {
+        welcome: String,
+    },
     Remove,
-    Apply { commit: String },
+    Apply {
+        commit: String,
+    },
     Status,
     ExportRemoval,
-    Encrypt { content: Value },
-    Open { sender: String, ciphertext: String },
+    Encrypt {
+        content: Value,
+    },
+    Open {
+        sender: String,
+        ciphertext: String,
+        #[serde(rename = "eventId")]
+        event_id: String,
+        #[serde(rename = "readKey")]
+        read_key: String,
+    },
 }
 
 struct Epoch {
@@ -214,6 +232,7 @@ impl Request {
              input = excluded.input, output = excluded.output",
             rusqlite::params![self.group_id, self.sequence, self.head_hash, self.control_input()?, response.to_string()],
         ).map_err(|_| "storage_failed")?;
+        read_cache::keep_epoch(db, &self.group_id, &self.head_hash)?;
         Ok(response)
     }
 
@@ -404,7 +423,42 @@ impl Request {
                     .map_err(|_| "encryption_failed")?;
                 Ok(json!({ "ciphertext": encode(message)? }))
             }
-            Command::Open { sender, ciphertext } => {
+            Command::Open {
+                sender,
+                ciphertext,
+                event_id,
+                read_key,
+            } => {
+                if !event_id.strip_prefix("sha256:").is_some_and(|hash| {
+                    hash.len() == 64
+                        && hash
+                            .bytes()
+                            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+                }) {
+                    return Err("invalid_event_id");
+                }
+                let scope = ReadScope {
+                    device_id: &self.device_id,
+                    group_id: &self.group_id,
+                    sequence: self.sequence,
+                    head_hash: &self.head_hash,
+                    event_id,
+                    sender,
+                };
+                let cache = ReadCache::new(
+                    provider.db,
+                    provider.crypto(),
+                    scope,
+                    ciphertext,
+                    read_key,
+                    read_cache::now()?,
+                )?;
+                if let Some(bytes) = cache.get()? {
+                    let content = serde_json::from_slice::<Value>(&bytes)
+                        .map_err(|_| "read_cache_integrity")?;
+                    return Ok(json!({ "content": content }));
+                }
+                cache.reserve()?;
                 let protocol = wire(ciphertext)?
                     .try_into_protocol_message()
                     .map_err(|_| "invalid_mls_message")?;
@@ -429,6 +483,7 @@ impl Request {
                 }
                 let content =
                     serde_json::from_slice::<Value>(&bytes).map_err(|_| "invalid_content")?;
+                cache.store(&bytes)?;
                 Ok(json!({ "content": content }))
             }
             _ => Err("invalid_operation"),
@@ -540,6 +595,7 @@ fn run() -> Result<Value> {
     );
     CREATE TABLE IF NOT EXISTS pending_key_packages (group_id TEXT PRIMARY KEY, package TEXT NOT NULL);")
         .map_err(|_| "storage_failed")?;
+    read_cache::initialize(&db)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| "storage_failed")?;

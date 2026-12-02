@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,6 +37,8 @@ function prepare(device) {
   device.state = join(device.directory, "mls");
   mkdirSync(device.state, { mode: 0o700 });
   device.db = join(device.directory, "node.sqlite");
+  device.readKeyPath = join(device.directory, "read.key");
+  ownFile(device.readKeyPath, randomBytes(32));
   execFileSync("openssl", [
     "req", "-x509", "-newkey", "ed25519", "-nodes", "-days", "1", "-subj", "/CN=" + device.id,
     "-keyout", join(device.directory, "tls.key"), "-out", join(device.directory, "tls.crt"),
@@ -69,6 +72,7 @@ async function start(device) {
       LINKO_TLS_KEY: file("tls.key"), LINKO_TLS_CERT: file("tls.crt"),
       LINKO_PEERS_FILE: file("peers.json"), LINKO_GROUPS_FILE: file("groups.json"),
       LINKO_GROUP_SIGNING_KEY: file("group.key"), LINKO_MLS_HELPER: helper, LINKO_MLS_STATE_DIR: device.state,
+      LINKO_MLS_READ_KEY_FILE: device.readKeyPath,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -185,6 +189,69 @@ function assertCiphertext(device, eventId, ciphertext, content, outbox = false) 
   } finally { db.close(); }
 }
 
+async function loseOpenReply(device, eventId, content) {
+  let observed;
+  const input = { operation: "open", eventId };
+  const proxy = createHttpServer(async (_request, response) => {
+    try {
+      observed = await request(device, "/v1/groups/mls", input);
+      response.destroy();
+    } catch {
+      response.writeHead(502).end();
+    }
+  });
+  await once(proxy.listen(0, "127.0.0.1"), "listening");
+  try {
+    await assert.rejects(fetch("http://127.0.0.1:" + proxy.address().port, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(input), signal: AbortSignal.timeout(8000),
+    }), { name: "TypeError" });
+    assert.deepEqual(observed, { content });
+  } finally { await new Promise((resolve) => proxy.close(resolve)); }
+}
+
+function cacheRow(device, eventId) {
+  const db = new DatabaseSync(join(device.state, "mls.sqlite"), { readOnly: true });
+  try {
+    return db.prepare("SELECT sealed FROM opened_messages WHERE event_id = ?").get(eventId);
+  } finally { db.close(); }
+}
+
+async function verifyRetryableOpen(device, head, eventId, content) {
+  const hiddenKey = device.readKeyPath + ".hidden";
+  renameSync(device.readKeyPath, hiddenKey);
+  try {
+    const missing = await control(device, "open", head, { eventId }, 409);
+    assert.equal(missing.error.code, "MLS_READ_KEY_UNAVAILABLE");
+    assert.equal(cacheRow(device, eventId), undefined);
+  } finally { renameSync(hiddenKey, device.readKeyPath); }
+
+  const path = join(device.state, "mls.sqlite");
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("CREATE TRIGGER test_cache_write_failure BEFORE INSERT ON opened_messages BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+    const failed = await control(device, "open", head, { eventId }, 409);
+    assert.equal(failed.error.reason, "storage_failed");
+    assert.equal(cacheRow(device, eventId), undefined);
+  } finally {
+    db.exec("DROP TRIGGER IF EXISTS test_cache_write_failure");
+    db.close();
+  }
+  await loseOpenReply(device, eventId, content);
+  assert.ok(cacheRow(device, eventId).sealed.length > 0);
+  const database = readFileSync(path);
+  for (const secret of Object.values(content)) assert.ok(!database.includes(secret));
+  await stop(device, "SIGKILL");
+  await start(device);
+
+  const originalKey = readFileSync(device.readKeyPath);
+  try {
+    ownFile(device.readKeyPath, randomBytes(32));
+    assert.equal((await control(device, "open", head, { eventId }, 409)).error.reason, "read_key_mismatch");
+  } finally { ownFile(device.readKeyPath, originalKey); }
+  assert.deepEqual(await control(device, "open", head, { eventId }), { content });
+}
+
 try {
   for (const device of devices) prepare(device);
   const ports = await reservedPorts();
@@ -238,8 +305,12 @@ try {
   await Promise.all([a, b].map(start));
   assert.equal((await control(a, "create", bootstrap, { packages: [bPackage, cPackage] })).welcome, welcome);
   assert.equal((await control(b, "join", bootstrap, { welcome })).epoch, 1);
-  assert.deepEqual((await control(b, "open", bootstrap, { eventId: first.eventId })).content, initial);
-  assert.equal((await control(b, "open", bootstrap, { eventId: first.eventId }, 409)).error.reason, "message_rejected");
+  await verifyRetryableOpen(b, bootstrap, first.eventId, initial);
+  const replay = await deliver(a, envelope, "aliased-ciphertext");
+  assert.notEqual(replay.eventId, first.eventId);
+  await confirmed(replay.eventId, [b.id, c.id]);
+  assert.equal((await control(b, "open", bootstrap, { eventId: replay.eventId }, 409)).error.reason, "message_rejected");
+  assert.equal(cacheRow(b, replay.eventId), undefined);
   const stale = (await control(a, "encrypt", bootstrap, { content: { text: "draft under old epoch" } })).envelope;
   const unreadContent = { text: "unread previous epoch" };
   const unreadEnvelope = (await control(a, "encrypt", bootstrap, { content: unreadContent })).envelope;
@@ -307,11 +378,16 @@ try {
     assert.equal((await control(b, "apply", removal, { commit: wrongCommit }, 409)).error.reason, "epoch_control_conflict");
   }
   assert.equal((await mlsStatus(b, sent.eventId)).state, "ready");
+  assert.equal(cacheRow(b, first.eventId), undefined);
   assert.deepEqual((await control(b, "open", removal, { eventId: sent.eventId })).content, latest);
-  assert.deepEqual(native(c, bootstrap, devices, { operation: "open", sender: a.id, ciphertext: next.body.ciphertext }),
+  assert.deepEqual(native(c, bootstrap, devices, {
+    operation: "open", sender: a.id, ciphertext: next.body.ciphertext, eventId: sent.eventId,
+    readKey: readFileSync(c.readKeyPath).toString("base64url"),
+  }),
     { error: "message_rejected" });
   const { events } = await request(c, "/v1/inbox");
-  assert.deepEqual(events.map((event) => event.eventId).sort(), [first.eventId, unread.eventId].sort());
+  assert.deepEqual(events.map((event) => event.eventId).sort(), [first.eventId, replay.eventId, unread.eventId].sort());
+  console.log("Opening recovered after a lost reply and restart, and a failed cache write rolled back the MLS read");
   console.log("Three paired nodes kept cover, body, and surface ciphertext in the durable event and outbox records");
   console.log("OpenMLS recovered after node crashes, applied a missed epoch, and denied stale drafts, replay, and removed-device decryption");
   if (automatic) console.log("The retained node automatically recovered the published removal after both restarts and removed peers could not pull it");

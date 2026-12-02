@@ -22,3 +22,4 @@
 - [0016 局域网发现提示](0016-lan-discovery-hints.zh.md)
 - [0017 可重启 MLS 实验](0017-restartable-mls-experiment.zh.md)
 - [0018 自动补取 MLS 移除提交](0018-automatic-mls-removal-catchup.zh.md)
+- [0019 可重试 MLS 读取](0019-retryable-mls-reads.zh.md)

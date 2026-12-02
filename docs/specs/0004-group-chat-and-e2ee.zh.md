@@ -68,6 +68,12 @@
 
 回环 `GET /v1/groups/mls` 接受 `groupId` 或已收到的受保护群帖 `eventId`。缺少签名名单时返回 `waiting_roster`，辅助进程落后时返回 `waiting_mls`，已应用匹配纪元时返回 `ready`，已知分叉或版本不一致时返回 `blocked`。此前名单上的群帖返回 `old_epoch`，包括未读消息。密文仍保存在事件日志中。`ready` 表示可以尝试打开当前纪元的消息。OpenMLS 继续验证每条消息并拒绝重放。 [补取决策](../decisions/0018-automatic-mls-removal-catchup.zh.md)
 
+## 可重试 MLS 读取
+
+回环 `POST /v1/groups/mls` 在 `operation: "open"` 时接受收到的受保护群帖 `eventId`。节点检查当前签名名单和原配对来源。首次打开成功时，原子提交 MLS 接收状态与本地加密结果。响应丢失或进程重启后，同一事件在 15 分钟内仍可返回同一内容。OpenMLS 继续拒绝使用另一事件 ID 重放相同 MLS 密文。
+
+将 `LINKO_MLS_READ_KEY_FILE` 设为仅所有者可访问的普通文件，内含单独生成的 32 字节密钥。密钥缺失或文件不可用时，打开返回 `MLS_READ_KEY_UNAVAILABLE`。密钥不符时，操作的错误原因为 `read_key_mismatch`。写入失败会回滚本次消费。辅助进程每节点最多接纳 128 条缓存结果，预算用尽时保留仍有效的结果，并在消费前返回 `read_cache_full`。结果过期后无法通过打开操作取回。 [本地读取决策](../decisions/0019-retryable-mls-reads.zh.md)
+
 ## 发布前证据
 
 投递里程碑与 E2EE 里程碑分开。500 人配置档需要按实际支持设备数执行 2/50/200/500 主体测试。记录 p95 延迟、收发字节、队列深度、连接数、回执放大和恢复时间。
