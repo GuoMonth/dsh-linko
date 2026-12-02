@@ -22,11 +22,12 @@ const automaticBootstrap = process.argv.includes("--auto-bootstrap");
 const groupId = "group:protected-fixture";
 const signer = { principalId: "person:authority", deviceId: "device-authority" };
 const authority = generateKeyPairSync("ed25519");
-const devices = ["a", "b", "c", "c-new"].map((label) => ({
-  id: "device-" + label, principal: "person:" + (label === "c-new" ? "c" : label), directory: join(working, label),
+const replacementLabels = automaticRejoin ? ["c-v2", "c-v3", "c-v4", "c-v5", "c-v6"] : [];
+const devices = ["a", "b", "c", "c-new", ...replacementLabels].map((label) => ({
+  id: "device-" + label, principal: "person:" + (label.startsWith("c-") ? "c" : label), directory: join(working, label),
   keys: generateKeyPairSync("ed25519"),
 }));
-const [a, b, c, fresh] = devices;
+const [a, b, c, fresh, ...replacements] = devices;
 const initialDevices = [a, b, c];
 const relay = { id: "device-mailbox", directory: join(working, "mailbox") };
 const fixtureNodes = automaticBootstrap ? [...devices, relay] : devices;
@@ -459,7 +460,7 @@ async function verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, old
   const archive = new DatabaseSync(join(a.state, "mls.sqlite"));
   try {
     archive.exec(`PRAGMA busy_timeout = 1500;
-      CREATE TRIGGER refuse_removal_archive BEFORE INSERT ON removal_controls
+      CREATE TRIGGER refuse_removal_archive BEFORE INSERT ON mls_control_archive
       BEGIN SELECT RAISE(ABORT, 'injected removal archive failure'); END;`);
     assert.deepEqual(native(a, rejoin, members, { operation: "add", rejoinDeviceId, keyPackage }), { error: "storage_failed" });
     assert.deepEqual(native(a, rejoin, members, { operation: "status" }),
@@ -481,6 +482,14 @@ async function verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, old
   assert.deepEqual(await pullRemoval(b, a, removal), publishedRemoval);
   await stop(a, "SIGKILL");
   await stop(fresh, "SIGKILL");
+  const legacy = new DatabaseSync(join(a.state, "mls.sqlite"));
+  try {
+    legacy.exec(`BEGIN IMMEDIATE;
+      INSERT INTO removal_controls (group_id, head_hash, output)
+        SELECT group_id, head_hash, output FROM mls_control_archive WHERE sequence = 2;
+      DELETE FROM mls_control_archive WHERE sequence = 2;
+      COMMIT;`);
+  } finally { legacy.close(); }
   await start(a);
   const archivedRemoval = await until("archived removal is available", () => pullRemoval(b, a, removal));
   assert.deepEqual(archivedRemoval, publishedRemoval);
@@ -504,6 +513,75 @@ async function verifyAutomaticRejoin({ bootstrap, removal, publishedRemoval, old
   assert.deepEqual(nativeOpen(c, bootstrap, initialDevices, envelope, sent.eventId), { error: "message_rejected" });
   console.log("A failed removal archive write rolled back the addition and the same KeyPackage joined on retry");
   console.log("A retained device caught up across removal and rejoin after restarting, and the fresh device joined through its scoped Welcome");
+  await verifyHistoricalControls(rejoin, oldPackage);
+}
+
+async function verifyHistoricalControls(startHead, oldPackage) {
+  let head = startHead;
+  let active = fresh;
+  let firstRemoval;
+  let firstAddition;
+  let firstCommit;
+  let finalKeyPackage;
+  let finalWelcome;
+  await stop(b, "SIGKILL");
+
+  for (const replacement of replacements) {
+    await stop(active, "SIGKILL");
+    const removed = membership(head.sequence + 1, head.commitHash, [
+      { kind: "remove", principalId: active.principal, deviceId: active.id },
+    ]);
+    await request(a, "/v1/groups/membership", removed);
+    await observeReady(a, removed);
+    const added = membership(removed.sequence + 1, removed.commitHash, [
+      { kind: "add", principalId: replacement.principal, deviceId: replacement.id },
+    ]);
+    await request(a, "/v1/groups/membership", added);
+    if (replacement === replacements.at(-1)) {
+      const packageRequest = { operation: "key_package", rejoinDeviceId: replacement.id };
+      finalKeyPackage = native(replacement, added, [a, b, replacement], packageRequest).result.keyPackage;
+    }
+    await start(replacement);
+    await Promise.all([a, replacement].map((device) => observeReady(device, added)));
+    if (replacement === replacements.at(-1)) finalWelcome = await pullRejoin(replacement, a, added, finalKeyPackage);
+    if (firstRemoval === undefined) {
+      firstRemoval = removed;
+      firstAddition = added;
+      firstCommit = await pullRejoin(b, a, added);
+      await stop(a, "SIGKILL");
+      await start(a);
+      await start(b);
+      await observeReady(b, added);
+      const content = { text: "Current post after a second removal and replacement" };
+      const { envelope } = await control(a, "encrypt", added, { content });
+      const sent = await deliver(a, envelope, "after-second-automatic-rejoin");
+      await confirmed(sent.eventId, [b.id, replacement.id]);
+      for (const device of [b, replacement]) {
+        assert.deepEqual(await control(device, "open", added, { eventId: sent.eventId }), { content });
+      }
+    }
+    head = added;
+    active = replacement;
+  }
+
+  await assert.rejects(pullRemoval(b, a, firstRemoval), { message: "peer returned 409" });
+  assert.deepEqual(await pullRejoin(b, a, firstAddition), firstCommit);
+  await assert.rejects(pullRejoin(active, a, firstAddition), { message: "peer returned 409" });
+  await assert.rejects(pullRejoin(fresh, a, firstAddition), { message: "peer returned 404" });
+  const archive = new DatabaseSync(join(a.state, "mls.sqlite"), { readOnly: true });
+  try {
+    const rows = archive.prepare("SELECT sequence FROM mls_control_archive ORDER BY sequence").all();
+    assert.deepEqual(rows.map(({ sequence }) => sequence), [5, 6, 7, 8, 9, 10, 11, 12]);
+    assert.deepEqual(archive.prepare("SELECT head_hash FROM removal_controls").all(), []);
+  } finally { archive.close(); }
+
+  const next = membership(head.sequence + 1, head.commitHash, [{ kind: "remove", principalId: b.principal, deviceId: b.id }]);
+  await request(a, "/v1/groups/membership", next);
+  await observeReady(a, next);
+  assert.deepEqual(await pullRejoin(active, a, head, finalKeyPackage), finalWelcome);
+  await assert.rejects(pullRejoin(active, a, head, oldPackage), { message: "peer returned 409" });
+  await assert.rejects(pullRejoin(b, a, head), { message: "peer returned 404" });
+  console.log("A retained device recovered a second replacement after restart and the coordinator served eight prior control transitions");
 }
 
 async function verifyKeyringHandover(bootstrap, eventId, content) {

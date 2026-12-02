@@ -23,6 +23,7 @@ use read_cache::{ReadCache, ReadScope};
 const SUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
 const MAX_INPUT: u64 = 512 * 1024;
 const MAX_CONTENT: usize = 64 * 1024;
+const CONTROL_HISTORY: u64 = 8;
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Default)]
@@ -188,9 +189,7 @@ impl Request {
 
     fn joining_device(&self) -> bool {
         self.device_id != self.coordinator
-            && (self.sequence == 1
-                || (self.sequence == 3
-                    && self.rejoin_device_id.as_deref() == Some(&self.device_id)))
+            && (self.sequence == 1 || self.rejoin_device_id.as_deref() == Some(&self.device_id))
     }
 
     fn matches_key(&self, id: &[u8], key: &[u8]) -> bool {
@@ -384,6 +383,10 @@ impl Request {
         if epoch.sequence == self.sequence {
             return self.repeat_epoch(&epoch);
         }
+        if epoch.sequence > self.sequence && matches!(self.command, Command::Add { .. }) {
+            let archived = self.control_epoch(provider, "addition_unavailable", true)?;
+            return self.repeat_epoch(&archived);
+        }
         if epoch.sequence.checked_add(1) != Some(self.sequence)
             || self.parent_hash.as_deref() != Some(epoch.head_hash.as_str())
         {
@@ -461,12 +464,12 @@ impl Request {
                 group
                     .merge_pending_commit(provider)
                     .map_err(|_| "commit_failed")?;
-                self.retain_removal(db, &epoch)?;
                 json!({ "commit": encode(commit)?, "welcome": encode(welcome)? })
             }
             _ => return Err("invalid_operation"),
         };
         self.check_roster(group.members())?;
+        self.retain_previous_control(db, &epoch)?;
         self.save_epoch(db, response)
     }
 
@@ -578,82 +581,128 @@ impl Request {
         Ok(json!({ "sequence": epoch.sequence, "headHash": epoch.head_hash }))
     }
 
-    fn retain_removal(&self, db: &Connection, epoch: &Epoch) -> Result<()> {
-        if self.sequence == 3
-            && epoch.sequence == 2
-            && matches!(
-                serde_json::from_str::<Command>(&epoch.input),
-                Ok(Command::Remove)
-            )
-        {
+    fn retain_previous_control(&self, db: &Connection, epoch: &Epoch) -> Result<()> {
+        if self.device_id != self.coordinator {
+            return Ok(());
+        }
+        if matches!(
+            serde_json::from_str::<Command>(&epoch.input),
+            Ok(Command::Remove | Command::Add { .. })
+        ) {
             db.execute(
-                "INSERT INTO removal_controls (group_id, head_hash, output) VALUES (?1, ?2, ?3)",
-                rusqlite::params![self.group_id, epoch.head_hash, epoch.output],
+                "INSERT INTO mls_control_archive (group_id, sequence, head_hash, input, output)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    self.group_id,
+                    epoch.sequence,
+                    epoch.head_hash,
+                    epoch.input,
+                    epoch.output
+                ],
+            )
+            .map_err(|_| "storage_failed")?;
+        }
+        let keep_from = self.sequence.saturating_sub(CONTROL_HISTORY);
+        db.execute(
+            "DELETE FROM mls_control_archive WHERE group_id = ?1 AND sequence < ?2",
+            rusqlite::params![self.group_id, keep_from],
+        )
+        .map_err(|_| "storage_failed")?;
+        if keep_from > 2 {
+            db.execute(
+                "DELETE FROM removal_controls WHERE group_id = ?1",
+                [&self.group_id],
             )
             .map_err(|_| "storage_failed")?;
         }
         Ok(())
     }
 
-    fn export_removal(&self, provider: &Provider) -> Result<Value> {
-        if self.device_id != self.coordinator {
-            return Err("coordinator_required");
+    fn control_epoch(
+        &self,
+        provider: &Provider,
+        unavailable: &'static str,
+        historical: bool,
+    ) -> Result<Epoch> {
+        let current = self.epoch(provider.db)?.ok_or(unavailable)?;
+        if current.sequence == self.sequence && current.head_hash == self.head_hash {
+            let group = self.load(provider)?;
+            if group.epoch().as_u64() != current.sequence {
+                return Err("epoch_mismatch");
+            }
+            self.check_roster(group.members())?;
+            return Ok(current);
         }
-        let epoch = self.epoch(provider.db)?.ok_or("removal_unavailable")?;
-        if self.sequence == 2 && epoch.sequence == 3 {
+        if !historical
+            || !current
+                .sequence
+                .checked_sub(self.sequence)
+                .is_some_and(|age| (1..=CONTROL_HISTORY).contains(&age))
+        {
+            return Err(unavailable);
+        }
+        let archived = provider
+            .db
+            .query_row(
+                "SELECT input, output FROM mls_control_archive
+             WHERE group_id = ?1 AND sequence = ?2 AND head_hash = ?3",
+                rusqlite::params![self.group_id, self.sequence, self.head_hash],
+                |row| {
+                    Ok(Epoch {
+                        sequence: self.sequence,
+                        head_hash: self.head_hash.clone(),
+                        input: row.get(0)?,
+                        output: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|_| "storage_failed")?;
+        if let Some(epoch) = archived {
+            return Ok(epoch);
+        }
+        // A database that advanced with the earlier two-transition profile
+        // may already have a retained epoch-two removal in this table.
+        if self.sequence == 2 {
             let output = provider
                 .db
                 .query_row(
                     "SELECT output FROM removal_controls WHERE group_id = ?1 AND head_hash = ?2",
                     [&self.group_id, &self.head_hash],
-                    |row| row.get::<_, String>(0),
+                    |row| row.get(0),
                 )
                 .optional()
-                .map_err(|_| "storage_failed")?
-                .ok_or("removal_unavailable")?;
-            return serde_json::from_str(&output).map_err(|_| "storage_failed");
+                .map_err(|_| "storage_failed")?;
+            if let Some(output) = output {
+                return Ok(Epoch {
+                    sequence: self.sequence,
+                    head_hash: self.head_hash.clone(),
+                    input: serde_json::to_string(&Command::Remove)
+                        .map_err(|_| "serialization_failed")?,
+                    output,
+                });
+            }
         }
-        if epoch.sequence != self.sequence
-            || epoch.head_hash != self.head_hash
-            || !matches!(
-                serde_json::from_str::<Command>(&epoch.input),
-                Ok(Command::Remove)
-            )
-        {
-            return Err("removal_unavailable");
-        }
-        let group = self.load(provider)?;
-        if group.epoch().as_u64() != epoch.sequence {
-            return Err("epoch_mismatch");
-        }
-        self.check_roster(group.members())?;
-        serde_json::from_str(&epoch.output).map_err(|_| "storage_failed")
+        Err(unavailable)
     }
 
-    fn export_current_control(&self, provider: &Provider) -> Result<Value> {
+    fn export_control(&self, provider: &Provider) -> Result<Value> {
         if self.device_id != self.coordinator {
             return Err("coordinator_required");
         }
-        let bootstrap = matches!(self.command, Command::ExportBootstrap);
-        let unavailable = if bootstrap {
-            "bootstrap_unavailable"
-        } else {
-            "addition_unavailable"
+        let (unavailable, historical) = match self.command {
+            Command::ExportBootstrap => ("bootstrap_unavailable", false),
+            Command::ExportRemoval => ("removal_unavailable", true),
+            Command::ExportAddition => ("addition_unavailable", true),
+            _ => return Err("invalid_operation"),
         };
-        let epoch = self.epoch(provider.db)?.ok_or(unavailable)?;
-        if epoch.sequence != self.sequence || epoch.head_hash != self.head_hash {
-            return Err(unavailable);
-        }
-        let field = match (bootstrap, serde_json::from_str::<Command>(&epoch.input)) {
-            (true, Ok(Command::Create { .. })) => "welcome",
-            (false, Ok(Command::Add { .. })) => "commit",
+        let epoch = self.control_epoch(provider, unavailable, historical)?;
+        let field = match (&self.command, serde_json::from_str::<Command>(&epoch.input)) {
+            (Command::ExportBootstrap, Ok(Command::Create { .. })) => "welcome",
+            (Command::ExportRemoval, Ok(Command::Remove))
+            | (Command::ExportAddition, Ok(Command::Add { .. })) => "commit",
             _ => return Err(unavailable),
         };
-        let group = self.load(provider)?;
-        if group.epoch().as_u64() != epoch.sequence {
-            return Err("epoch_mismatch");
-        }
-        self.check_roster(group.members())?;
         let output: Value = serde_json::from_str(&epoch.output).map_err(|_| "storage_failed")?;
         let artifact = output[field].as_str().ok_or("storage_failed")?;
         Ok(json!({ (field): artifact }))
@@ -696,10 +745,9 @@ impl Request {
                 self.advance(provider, &signer)
             }
             Command::Status => self.status(provider),
-            Command::ExportBootstrap | Command::ExportAddition => {
-                self.export_current_control(provider)
+            Command::ExportBootstrap | Command::ExportAddition | Command::ExportRemoval => {
+                self.export_control(provider)
             }
-            Command::ExportRemoval => self.export_removal(provider),
             Command::Encrypt { .. } | Command::Open { .. } => {
                 self.message(provider, &signer, read_key)
             }
@@ -758,6 +806,10 @@ fn run() -> Result<Value> {
         input TEXT NOT NULL, output TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS pending_key_packages (group_id TEXT PRIMARY KEY, package TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS mls_control_archive (
+        group_id TEXT NOT NULL, sequence INTEGER NOT NULL, head_hash TEXT NOT NULL,
+        input TEXT NOT NULL, output TEXT NOT NULL, PRIMARY KEY(group_id, sequence)
+    );
     CREATE TABLE IF NOT EXISTS removal_controls (
         group_id TEXT PRIMARY KEY, head_hash TEXT NOT NULL, output TEXT NOT NULL
     );")

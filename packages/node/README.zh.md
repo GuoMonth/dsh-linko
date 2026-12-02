@@ -176,6 +176,8 @@ node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("b
 
 启用自动重入时，在参与设备中同时打开 `mlsRejoinCatchup: true` 和移除补取。导入签名加入前，将新设备与协调者配对。新设备提交 KeyPackage，通过配对响应获取 Welcome 并加入。存续设备可在两次签名变更后重启，再按顺序应用两次提交。测试使用独立节点进程和数据库验证这条路径。 [自动重入协议](../../docs/specs/0004-group-chat-and-e2ee.zh.md#自动补取-mls-重入提交)
 
+后续替换时，导入一条签名移除，并等待协调者应用。配置新设备 ID 和密钥，导入下一条签名加入，再等待协调者和新设备就绪后推进下一次成员变更。获准的存续设备可以在八纪元控制窗口内补齐提交。错过窗口后，需要更换设备身份并使用全新的状态目录。 [控制历史](../../docs/specs/0004-group-chat-and-e2ee.zh.md#有界-mls-控制历史)
+
 ## 本地能力授权
 
 在收件箱中核对确切请求，包括事件 ID、动作 ID、能力、Peer 范围和字节数。允许批准时，在仅所有者可读的 JSON 文件中添加授权，例如 `.linko/action-policy.json`。将示例中的事件 ID、Peer 和过期时间换成该请求对应的值。

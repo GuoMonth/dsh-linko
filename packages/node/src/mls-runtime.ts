@@ -89,28 +89,33 @@ export class MlsRuntime {
   }
 
   async catchUp(store: NodeStore, groupId: string, settledHead: string | null, signal: AbortSignal): Promise<string | null> {
+    const current = store.groups.inspectMls(groupId);
+    if (signal.aborted || current.blocked || !current.headHash || current.headHash === settledHead
+      || !current.members.some((member) => member.deviceId === store.nodeId)) return settledHead;
     const bootstrap = store.groups.mlsBootstrap(groupId, store.nodeId);
-    const removal = store.groups.mlsRemoval(groupId, store.nodeId);
-    const rejoin = store.groups.mlsRejoin(groupId, store.nodeId);
-    const current = rejoin ?? removal ?? bootstrap;
-    if (!current || current.headHash === settledHead || signal.aborted) return settledHead;
+    const currentRemoval = store.groups.mlsRemoval(groupId, store.nodeId, current.sequence);
+    const currentRejoin = store.groups.mlsRejoin(groupId, store.nodeId, current.sequence);
+    if (!bootstrap && !currentRemoval && !currentRejoin) return settledHead;
     const { result } = await this.operate(store, groupId, current.headHash, { operation: "status" });
     if (result.sequence === current.sequence && result.headHash === current.headHash) return current.headHash;
     if (signal.aborted) return null;
-    if (bootstrap && result.sequence === 0 && result.headHash === null) {
-      return this.applyBootstrap(store, bootstrap, signal);
+    if (result.sequence === 0 && result.headHash === null) {
+      if (bootstrap) return this.applyBootstrap(store, bootstrap, signal);
+      const joining = store.groups.mlsJoiningControl(groupId, store.nodeId);
+      if (joining && await this.applyRejoin(store, joining, true, signal) && joining.headHash === current.headHash) return joining.headHash;
+      return null;
     }
-    if (removal && result.sequence === removal.sequence - 1 && result.headHash === removal.parentHash) {
+    if (typeof result.sequence !== "number" || !Number.isSafeInteger(result.sequence) || result.sequence < 1
+      || result.sequence >= current.sequence) return null;
+    const nextSequence = result.sequence + 1;
+    const removal = nextSequence === current.sequence ? currentRemoval : store.groups.mlsRemoval(groupId, store.nodeId, nextSequence);
+    if (removal && result.headHash === removal.parentHash) {
       await this.applyRemoval(store, removal, signal);
-      return rejoin || signal.aborted ? null : removal.headHash;
+      return !signal.aborted && current.headHash === removal.headHash ? removal.headHash : null;
     }
-    if (rejoin && rejoin.coordinator !== store.nodeId) {
-      const joining = rejoin.deviceId === store.nodeId;
-      const expectedSequence = joining ? 0 : rejoin.sequence - 1;
-      const expectedHash = joining ? null : rejoin.parentHash;
-      if (result.sequence === expectedSequence && result.headHash === expectedHash) {
-        return await this.applyRejoin(store, rejoin, joining, signal) ? rejoin.headHash : null;
-      }
+    const rejoin = nextSequence === current.sequence ? currentRejoin : store.groups.mlsRejoin(groupId, store.nodeId, nextSequence);
+    if (rejoin && rejoin.coordinator !== store.nodeId && rejoin.deviceId !== store.nodeId && result.headHash === rejoin.parentHash) {
+      return await this.applyRejoin(store, rejoin, false, signal) && current.headHash === rejoin.headHash ? rejoin.headHash : null;
     }
     return null;
   }
@@ -156,7 +161,7 @@ export class MlsRuntime {
   private async applyRemoval(store: NodeStore, removal: MlsRemoval, signal: AbortSignal) {
     const { groupId, headHash, sequence, coordinator } = removal;
     if (coordinator === store.nodeId) {
-      await this.operate(store, groupId, headHash, { operation: "remove" }, true);
+      await this.operate(store, groupId, headHash, { operation: "remove" }, sequence);
       return;
     }
     const scope = { groupId, sequence, headHash };
@@ -164,13 +169,13 @@ export class MlsRuntime {
     if (reply?.groupId !== groupId || reply.sequence !== sequence || reply.headHash !== headHash || !mlsCiphertext(reply.commit)) {
       throw new StoreError("MLS_REMOVAL_INVALID", "peer MLS removal did not match the signed head", 409);
     }
-    if (!signal.aborted) await this.operate(store, groupId, headHash, { operation: "apply", commit: reply.commit }, true);
+    if (!signal.aborted) await this.operate(store, groupId, headHash, { operation: "apply", commit: reply.commit }, sequence);
   }
 
   private async applyRejoin(store: NodeStore, { groupId, headHash, sequence, coordinator }: MlsRejoin, joining: boolean, signal: AbortSignal): Promise<boolean> {
     let keyPackage: string | undefined;
     if (joining) {
-      const { result } = await this.operate(store, groupId, headHash, { operation: "key_package" });
+      const { result } = await this.operate(store, groupId, headHash, { operation: "key_package" }, sequence);
       if (!mlsCiphertext(result.keyPackage)) throw new StoreError("MLS_HELPER_FAILED", "MLS returned an invalid KeyPackage", 503);
       keyPackage = result.keyPackage;
     }
@@ -183,7 +188,7 @@ export class MlsRuntime {
       throw new StoreError("MLS_REJOIN_INVALID", "peer MLS rejoin did not match the signed head and device role", 409);
     }
     if (signal.aborted) return false;
-    await this.operate(store, groupId, headHash, { operation: joining ? "join" : "apply", [field]: reply[field] });
+    await this.operate(store, groupId, headHash, { operation: joining ? "join" : "apply", [field]: reply[field] }, sequence);
     return true;
   }
 
@@ -195,7 +200,7 @@ export class MlsRuntime {
       throw new StoreError("INVALID_INPUT", "only the joining device may submit its encoded KeyPackage", 400);
     }
     const command = joining ? { operation: "add", keyPackage } : { operation: "export_addition" };
-    const { result } = await this.operate(store, groupId, headHash, command);
+    const { result } = await this.operate(store, groupId, headHash, command, sequence);
     store.groups.authorizeMlsRejoin(input, store.nodeId, peerId);
     const field = joining ? "welcome" : "commit";
     if (!mlsCiphertext(result[field])) throw new StoreError("MLS_HELPER_FAILED", "MLS returned an invalid rejoin artifact", 503);
@@ -203,14 +208,14 @@ export class MlsRuntime {
   }
 
   async exportRemoval(store: NodeStore, { groupId, sequence, headHash }: MlsRemoval): Promise<Record<string, unknown>> {
-    const { result } = await this.operate(store, groupId, headHash, { operation: "export_removal" }, true);
+    const { result } = await this.operate(store, groupId, headHash, { operation: "export_removal" }, sequence);
     if (!mlsCiphertext(result.commit)) throw new StoreError("MLS_REMOVAL_UNAVAILABLE", "MLS removal is unavailable", 409);
     return { groupId, sequence, headHash, commit: result.commit };
   }
 
-  private async operate(store: NodeStore, groupId: unknown, headHash: unknown, command: Record<string, unknown>, removal = false) {
+  private async operate(store: NodeStore, groupId: unknown, headHash: unknown, command: Record<string, unknown>, controlSequence?: number) {
     if (store.isClosed) throw new StoreError("MLS_HELPER_FAILED", "node is closing", 503);
-    const { principalId, ...roster } = store.groups.mlsRoster(groupId, store.nodeId, headHash, removal);
+    const { principalId, ...roster } = store.groups.mlsRoster(groupId, store.nodeId, headHash, controlSequence);
     const jwk = this.key.export({ format: "jwk" });
     if (!jwk.d || !jwk.x || roster.members.find((member) => member.deviceId === store.nodeId)?.publicKey !== jwk.x) {
       throw new StoreError("GROUP_SIGNING_KEY_REQUIRED", "MLS requires the provisioned local signing key", 403);
@@ -228,7 +233,7 @@ export class MlsRuntime {
       deviceId: store.nodeId, signingSeed: jwk.d,
     });
     if (store.isClosed) throw new StoreError("MLS_HELPER_FAILED", "node is closing", 503);
-    store.groups.mlsRoster(groupId, store.nodeId, headHash, removal);
+    store.groups.mlsRoster(groupId, store.nodeId, headHash, controlSequence);
     return { roster: { ...roster, principalId }, result };
   }
 
