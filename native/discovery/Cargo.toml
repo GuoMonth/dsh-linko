@@ -6,5 +6,7 @@ rust-version = "1.91"
 publish = false
 
 [dependencies]
+hickory-resolver = { version = "=0.26.4", default-features = false, features = ["tokio"] }
 mdns-sd = { version = "=0.22.0", default-features = false }
 serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }

@@ -14,9 +14,17 @@ Working unicast IP reachability and permitted ports are prerequisites. No Linko-
 
 Establish peer trust through explicit pairing and out-of-band key verification. Endpoint changes preserve peer identity. Optional mDNS/DNS-SD advertisements provide only endpoint and version hints on the local link. Peer trust remains subject to pairing.
 
-Configured rendezvous and bounded peer exchange can be added for routed segments. They cannot bypass blocked IP paths. No DHT, mandatory public bootstrap, or network-wide flooding belongs in the baseline. Discovery, task-query expansion, and state synchronization have separate budgets.
+Configured DNS rendezvous provides endpoint hints for routed segments. Bounded peer exchange remains planned. Delivery needs a permitted IP path. Discovery, task-query expansion, and state synchronization have separate budgets.
 
 The IPv4 LAN prototype opts in by selecting a local non-loopback address on the peer listener's interface. DNS-SD advertises `_linko._tcp.local` with an ephemeral instance name, HTTPS address and port, and protocol version. The node lists up to 64 untrusted hints on loopback `GET /v1/discovery`, deduplicated by endpoint. The `mdns-sd` library schedules queries and announcements and expires records according to DNS-SD lifetimes. Goodbye or expiry removes the hint. If the discovery helper exits, the route reports inactive and clears the hints. Discovery has no write path to the peer directory. [ADR 0016](../decisions/0016-lan-discovery-hints.md)
+
+## Configured DNS rendezvous
+
+Set `LINKO_RENDEZVOUS_DNS` to a numeric IPv4 resolver address and port and `LINKO_RENDEZVOUS_DOMAIN` to the fully qualified operator-managed domain. The node uses the Rust discovery helper to browse `_linko._tcp.<domain>`. The resolver returns only advisory candidates. Pairing and routable IP connectivity remain prerequisites for delivery.
+
+Resolve up to eight in-domain PTR instances per browse using one SRV target, TXT version `v=1`, and up to two usable IPv4 addresses per instance. Include only in-domain targets. Deduplicate by HTTPS endpoint. Each hint expires at the earliest relevant DNS lifetime, with a 120-second maximum. Refresh after startup jitter and then every 30 to 35 seconds after each attempt. The helper caps a browse at four seconds.
+
+On loopback, `GET /v1/discovery` adds `rendezvous: {active, hints}` when configured. Its status is independent of multicast discovery. A failed browse reports inactive and lets existing hints expire. A successful browse replaces the snapshot. Hint collection leaves the paired peer directory unchanged. [Rendezvous decision](../decisions/0026-configured-dns-rendezvous.md)
 
 ## Pull contract
 

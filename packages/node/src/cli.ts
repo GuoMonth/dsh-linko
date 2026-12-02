@@ -37,13 +37,28 @@ const keyPath = process.env.LINKO_TLS_KEY;
 const certPath = process.env.LINKO_TLS_CERT;
 if ((keyPath && !certPath) || (!keyPath && certPath)) throw new Error("LINKO_TLS_KEY and LINKO_TLS_CERT must be provided together");
 const discoverySetting = process.env.LINKO_DISCOVERY_INTERFACE;
-const discovery = discoverySetting === undefined ? undefined : await import("./discovery.js").then(({ discoveryInterface, LanDiscovery }) => {
+const lanDiscovery = discoverySetting === undefined ? undefined : await import("./discovery.js").then(({ discoveryInterface, LanDiscovery }) => {
   const link = discoveryInterface(discoverySetting);
   if (!keyPath || !certPath || (peerHost !== "0.0.0.0" && peerHost !== link.address)) {
     throw new Error("discovery requires the TLS peer listener on the selected IPv4 interface");
   }
   return new LanDiscovery(link, process.env.LINKO_DISCOVERY_HELPER);
 });
+const rendezvousServer = process.env.LINKO_RENDEZVOUS_DNS;
+const rendezvousDomain = process.env.LINKO_RENDEZVOUS_DOMAIN;
+if ((rendezvousServer === undefined) !== (rendezvousDomain === undefined)) {
+  throw new Error("LINKO_RENDEZVOUS_DNS and LINKO_RENDEZVOUS_DOMAIN must be configured together");
+}
+const rendezvous = rendezvousServer !== undefined && rendezvousDomain !== undefined
+  ? await import("./discovery.js").then(({ RendezvousDiscovery }) =>
+    new RendezvousDiscovery(rendezvousServer, rendezvousDomain, process.env.LINKO_DISCOVERY_HELPER))
+  : undefined;
+const discovery = {
+  snapshot: () => ({
+    ...(lanDiscovery?.snapshot() ?? { active: false, hints: [] }),
+    ...(rendezvous ? { rendezvous: rendezvous.snapshot() } : {}),
+  }),
+};
 const localServer = createNodeServer({ store, peerWss, discovery, mls });
 const peerServer = keyPath && certPath ? createPeerServer({ store, peerWss, mls, tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) } }) : null;
 
@@ -51,7 +66,7 @@ let closed = false;
 function shutdown(): void {
   if (closed) return;
   closed = true;
-  const discoveryStopped = discovery?.close() ?? Promise.resolve();
+  const discoveryStopped = Promise.all([lanDiscovery?.close(), rendezvous?.close()]);
   let remaining = peerServer ? 2 : 1;
   const done = () => {
     remaining -= 1;
@@ -67,11 +82,12 @@ localServer.listen(localPort, localHost, () => {
   const address = localServer.address();
   const actualPort = typeof address === "object" && address ? address.port : localPort;
   console.log(`Linko local API listening on http://${localHost}:${actualPort}`);
+  rendezvous?.start();
   if (peerServer) peerServer.listen(peerPort, peerHost, () => {
     const address = peerServer.address();
     const actualPort = typeof address === "object" && address ? address.port : peerPort;
     console.log(`Linko peer listener on https://${peerHost}:${actualPort}${peerWss ? " with WSS" : ""}`);
-    discovery?.start(actualPort);
+    lanDiscovery?.start(actualPort);
   });
   else console.log("Peer HTTPS listener disabled; set LINKO_TLS_KEY and LINKO_TLS_CERT to enable paired transport.");
   console.log("REST cursor sync and the durable outbox provide recovery.");

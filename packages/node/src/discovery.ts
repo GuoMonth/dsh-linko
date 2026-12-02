@@ -1,14 +1,22 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomBytes, randomInt } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { policyRecord } from "./agent-policy.js";
 
 const MAX_HINTS = 64;
 const MAX_EVENT_BYTES = 2048;
 const STOP_TIMEOUT_MS = 1500;
+const RENDEZVOUS_INTERVAL_MS = 30_000;
+const RENDEZVOUS_JITTER_MS = 5_000;
+const RENDEZVOUS_TIMEOUT_MS = 5_000;
+const MAX_RENDEZVOUS_HINTS = 16;
+const MAX_RENDEZVOUS_TTL_MS = 120_000;
+const runHelper = promisify(execFile);
 
 interface BoundInterface {
   name: string;
@@ -73,6 +81,86 @@ export class DiscoveryHints {
 function defaultHelper(): string {
   const suffix = process.platform === "win32" ? ".exe" : "";
   return fileURLToPath(new URL("../../../native/discovery/target/release/linko-discovery" + suffix, import.meta.url));
+}
+
+interface RendezvousHint extends Hint {
+  expiresAt: number;
+}
+
+export function decodeRendezvousHints(output: string, receivedAt: number): RendezvousHint[] {
+  const packet: unknown = JSON.parse(output);
+  const hints = policyRecord(packet)?.hints;
+  if (!Array.isArray(hints) || hints.length > MAX_RENDEZVOUS_HINTS) throw new Error("invalid rendezvous response");
+  const byEndpoint = new Map<string, RendezvousHint>();
+  for (const hint of hints as unknown[]) {
+    const { address, port, ttlMs } = policyRecord(hint) ?? {};
+    if (typeof address !== "string" || !isIPv4(address) || typeof port !== "number" || !Number.isInteger(port)
+      || port < 1 || port > 65_535 || typeof ttlMs !== "number" || !Number.isInteger(ttlMs)
+      || ttlMs < 1 || ttlMs > MAX_RENDEZVOUS_TTL_MS) throw new Error("invalid rendezvous hint");
+    const endpoint = `https://${address}:${port}`;
+    const expiresAt = receivedAt + ttlMs;
+    const previous = byEndpoint.get(endpoint);
+    byEndpoint.set(endpoint, { endpoint, version: "1", expiresAt: Math.min(expiresAt, previous?.expiresAt ?? expiresAt) });
+  }
+  return [...byEndpoint.values()];
+}
+
+export class RendezvousDiscovery {
+  private readonly shutdown = new AbortController();
+  private hints: RendezvousHint[] = [];
+  private timer: NodeJS.Timeout | undefined;
+  private pending: Promise<void> | undefined;
+  private active = false;
+
+  constructor(private readonly server: string, private readonly domain: string, private readonly helper = defaultHelper()) {
+    const [, address, port] = /^(\d+\.\d+\.\d+\.\d+):([1-9]\d{0,4})$/.exec(server) ?? [];
+    const labels = domain.slice(0, -1).split(".");
+    if (!address || !isIPv4(address) || Number(port) > 65_535 || !domain.endsWith(".") || domain.length > 220
+      || labels.length < 2 || !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) {
+      throw new TypeError("rendezvous requires an IPv4 DNS server with a port and a fully qualified domain");
+    }
+  }
+
+  snapshot(): { active: boolean; hints: Hint[] } {
+    const now = performance.now();
+    return { active: this.active, hints: this.hints.filter(({ expiresAt }) => expiresAt > now)
+      .map(({ endpoint, version }) => ({ endpoint, version })) };
+  }
+
+  start(): void {
+    if (this.timer || this.shutdown.signal.aborted) return;
+    this.schedule(randomInt(RENDEZVOUS_JITTER_MS));
+  }
+
+  private schedule(delay: number): void {
+    this.timer = setTimeout(() => {
+      this.pending = this.refresh().finally(() => {
+        this.pending = undefined;
+        if (!this.shutdown.signal.aborted) this.schedule(RENDEZVOUS_INTERVAL_MS + randomInt(RENDEZVOUS_JITTER_MS));
+      });
+    }, delay);
+  }
+
+  async close(): Promise<void> {
+    clearTimeout(this.timer);
+    this.shutdown.abort();
+    this.active = false;
+    this.hints = [];
+    await this.pending;
+  }
+
+  private async refresh(): Promise<void> {
+    try {
+      const { stdout } = await runHelper(resolve(this.helper), ["--rendezvous", this.server, this.domain], {
+        env: {}, signal: this.shutdown.signal, timeout: RENDEZVOUS_TIMEOUT_MS, maxBuffer: 8192, encoding: "utf8",
+      });
+      if (this.shutdown.signal.aborted) return;
+      this.hints = decodeRendezvousHints(stdout, performance.now());
+      this.active = true;
+    } catch {
+      this.active = false;
+    }
+  }
 }
 
 export class LanDiscovery {

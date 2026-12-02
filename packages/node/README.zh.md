@@ -106,6 +106,19 @@ WSS 回执确认接收事务已提交。已读标记和动作决策保存在本�
 
 `pnpm node:discovery-smoke` 使用两个隔离 Docker 网桥上的三个容器，验证双网卡节点在指定接口上的组播提示、空 Peer 目录和正常停机时的服务撤回。运行前安装对应的 Linux musl Rust 目标。 [Rust 配置](../../CONTRIBUTING.zh.md#rust-工具链)
 
+## 配置式 DNS rendezvous
+
+复用同一个 Rust 发现工具浏览管理域。设置 `LINKO_RENDEZVOUS_DNS=192.0.2.53:53` 与 `LINKO_RENDEZVOUS_DOMAIN=mesh.example.`，分别替换为实际解析器地址和完整域名，并在该域发布如下记录。
+
+```dns
+_linko._tcp.mesh.example.          60 IN PTR office._linko._tcp.mesh.example.
+office._linko._tcp.mesh.example.   60 IN SRV 0 0 8788 node.mesh.example.
+office._linko._tcp.mesh.example.   60 IN TXT "v=1"
+node.mesh.example.                 60 IN A   192.0.2.10
+```
+
+通过回环 `GET /v1/discovery` 查看 `rendezvous` 快照。提示按 DNS 记录的生命周期过期。继续使用既有证书和 Bearer 配置配对端点。 [Rendezvous 协议](../../docs/specs/0003-lan-sync-and-transport.zh.md#配置式-dns-rendezvous)
+
 ## 可重启 MLS 实验
 
 在 Linux 或 macOS 上运行 `pnpm node:mls-smoke`。构建需要 Rust 和用于内置 SQLite 的 C 编译器，测试用 OpenSSL 生成证书。用例在回环启动三个配对节点，分别使用临时数据库，验证初始化和签名移除。用 `pnpm node:mls:build` 单独构建辅助进程。

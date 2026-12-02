@@ -19,6 +19,8 @@ use std::{
 const SERVICE: &str = "_linko._tcp.local.";
 const STOP_WAIT: Duration = Duration::from_millis(400);
 
+mod rendezvous;
+
 struct Interface {
     name: String,
     address: Ipv4Addr,
@@ -65,9 +67,14 @@ fn send(output: &mut impl Write, message: Value) -> io::Result<()> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let [name, address, mask, port, label]: [String; 5] = env::args()
-        .skip(1)
-        .collect::<Vec<_>>()
+    let args: Vec<_> = env::args().skip(1).collect();
+    if let [mode, server, domain] = args.as_slice()
+        && mode == "--rendezvous"
+    {
+        let result = rendezvous::resolve(server, domain)?;
+        return Ok(send(&mut io::stdout().lock(), result)?);
+    }
+    let [name, address, mask, port, label]: [String; 5] = args
         .try_into()
         .map_err(|_| "expected an interface, IPv4 address, mask, port and instance label")?;
     let interface = Interface {
