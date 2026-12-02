@@ -23,3 +23,4 @@ Decision records capture choices that affect the product boundary, protocol, or 
 - [0017 Restartable MLS experiment](0017-restartable-mls-experiment.md)
 - [0018 Automatic MLS removal catch-up](0018-automatic-mls-removal-catchup.md)
 - [0019 Retryable MLS reads](0019-retryable-mls-reads.md)
+- [0020 Bounded group outbox admission](0020-bounded-group-outbox-admission.md)

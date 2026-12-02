@@ -53,6 +53,7 @@ export interface OutboxKey {
 
 export interface OutboxItem extends OutboxKey {
   status: "queued" | "sending" | "confirmed" | "retry_wait" | "rejected" | "abandoned";
+  admissionPending?: true;
   attempts: number;
   nextAttemptAt: string | null;
   lastError?: string;

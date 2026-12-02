@@ -77,9 +77,26 @@ Run `pnpm node:group-pair-smoke` with a local Linux Docker daemon and OpenSSL. T
 
 Run `pnpm node:group-fanout-smoke` to test one sender and two recipients. It pauses one recipient, waits for the online recipient to confirm, restarts the sender, and checks that only the unconfirmed job retries. Use `GET /v1/outbox?eventId=…` to inspect each recipient's status. Existing outbox rows migrate on startup and retain their results.
 
+An event can have more recipients than the 128 active job threshold. Inspect `admissionPending` on a queued job to see whether it is still waiting for capacity. Any larger audience still needs an explicit `policy.fanoutLimit`. [Admission decision](../../docs/decisions/0020-bounded-group-outbox-admission.md)
+
 Run `pnpm node:group-catchup-smoke` to exercise signed bootstrap and resumption after a disconnect. To enable catch-up, set `membershipSourcePeerId` on the group entry to the node ID of a paired source whose current roster includes the local device. Continue importing authority-signed commits at that source.
 
 For manual setup, explicitly pair the participating nodes and use a distinct bearer secret for each pair. Set `LINKO_GROUPS_FILE` to a mode-`0600` JSON file with a `groups` array. An entry contains `groupId`, an `authority` object with `principalId`, `deviceId`, and PEM `publicKey`, and a `deviceKeys` object mapping node IDs to PEM public keys. Set `LINKO_GROUP_SIGNING_KEY` to each node's own mode-`0600` Ed25519 private key file. Import the same signed membership commit on each node, then send through the loopback group route. The protocol specifies the signed bytes and API shapes. [Group specification](../../docs/specs/0004-group-chat-and-e2ee.md#paired-group-delivery-prototype)
+
+### Loopback capacity evidence
+
+Run `pnpm node:group-scale-smoke` for 2, 50, 200, and 500 principals, or pass a single supported size. The fixture uses a persistent SQLite sender and independent in-memory SQLite recipients with real loopback HTTPS listeners in one process. The 200-member run reopens the sender and its database while jobs are still deferred.
+
+One Linux x64 run on an AMD Ryzen 9 9950X with Node.js 24.22.3 and one small post per profile recorded the following results. The byte counts come from receiver TLS sockets. Queue peaks are sampled. Field acceptance requires runs on representative physical devices and networks.
+
+| Principals | Receipts | Receipt p95 | Total | Peak active / deferred | TLS connections / peak | Socket read / written bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 1 | 107 ms | 112 ms | 1 / 0 | 1 / 1 | 979 / 299 |
+| 50 | 49 | 1,218 ms | 1,329 ms | 49 / 0 | 49 / 4 | 48,020 / 14,651 |
+| 200 | 199 | 4,795 ms | 5,015 ms | 128 / 71 | 199 / 4 | 195,219 / 59,501 |
+| 500 | 499 | 11,964 ms | 12,610 ms | 128 / 371 | 499 / 4 | 489,519 / 149,201 |
+
+The 200-member sender finished 4,845 ms after restart began. Every run observed one HTTPS request per confirmed recipient and one inbox item per recipient.
 
 ## Optional LAN discovery
 

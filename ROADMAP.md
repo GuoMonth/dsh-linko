@@ -69,16 +69,16 @@ The two-device prototype, per-recipient three-node delivery, and signed membersh
 - `pnpm node:group-pair-smoke` passed in the Node.js 24.22.3 job on main. It verifies bidirectional delivery, HTTPS fallback, recovery after network disconnect and process pause, and a receiver crash after durable commit. REST catch-up returns one inbox item after retries. An observed member removal stops queued delivery. [Main branch CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46600781375)
 - `pnpm node:group-fanout-smoke` verifies that an online recipient confirms while another recipient is paused. After sender restart, the confirmed job stays complete and the restarted attempt catches up once on the original event ID.
 - `pnpm node:group-catchup-smoke` uses one explicitly paired source for signed membership. Three containers bootstrap, recover missed commits after disconnection, and deliver at the recovered head after restart. The source rejects a paired device's history request after removal, and the remaining member still catches up and receives new posts. [ADR 0015](docs/decisions/0015-signed-membership-catchup.md)
+- The durable outbox admits group plans in bounded batches. `pnpm node:group-scale-smoke` passed at 2, 50, 200, and 500 principals over loopback HTTPS, with a sender restart at 200. [Admission decision](docs/decisions/0020-bounded-group-outbox-admission.md) · [Measurements](packages/node/README.md#loopback-capacity-evidence)
 
 ### Next
 
 - Scope and bound any optional shared receipts and send them by unicast.
-- Design bounded delivery batches for rosters that exceed the node's pending-job budget before measuring the largest profiles.
 
 ### Remaining release acceptance
 
 - Complete Phase 2 field validation for firewall blocking, Wi-Fi client isolation, and physical device sleep and resume.
-- Measure delivery at 2, 50, 200, and 500 principals at the actual device count. Record p95 latency, bytes, connections, queue depth, receipt amplification, and recovery time. Include fault traces for concurrent joins at the cap, signer loss, conflict quarantine, and reconnect. [Group specification](docs/specs/0004-group-chat-and-e2ee.md#evidence-before-release)
+- Repeat capacity measurements at the actual device counts. Record p95 latency, bytes, connections, queue depth, receipt amplification, and recovery time. Include fault traces for concurrent joins at the cap, signer loss, conflict quarantine, and reconnect. [Group specification](docs/specs/0004-group-chat-and-e2ee.md#evidence-before-release)
 
 ## Phase 4b — Message-layer E2EE
 

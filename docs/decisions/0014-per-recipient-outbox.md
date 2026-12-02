@@ -4,6 +4,8 @@ English | [中文](0014-per-recipient-outbox.zh.md)
 
 Accepted for the direct group delivery prototype.
 
+ADR 0020 extends admission to plans that exceed the active queue. [Bounded admission](0020-bounded-group-outbox-admission.md)
+
 ## Decision
 
 Resolve every remote recipient from the active roster at the post's signed membership head. Require a provisioned device key and explicit pairing for each recipient. Commit the signed post and all recipient jobs together. The same event ID and bytes go to each recipient. Membership changes still enter each node through the signed local import in [ADR 0013](0013-paired-group-delivery.md).
