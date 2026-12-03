@@ -24,6 +24,7 @@
     "node:group-fanout-smoke": "pnpm node:build && node packages/node/group-delivery-smoke.mjs --fanout",
     "node:group-catchup-smoke": "pnpm node:build && node packages/node/group-delivery-smoke.mjs --catchup",
     "node:group-scale-smoke": "pnpm node:build && node packages/node/group-scale-smoke.mjs",
+    "node:group-docker-scale-smoke": "pnpm node:build && node packages/node/group-delivery-smoke.mjs --scale",
     "node:discovery:build": "cargo build --locked --release --manifest-path native/discovery/Cargo.toml --target-dir native/discovery/target",
     "node:discovery-smoke": "pnpm node:build && node packages/node/group-delivery-smoke.mjs --discovery",
     "node:discovery-scale-smoke": "pnpm node:build && node packages/node/discovery-scale-smoke.mjs",

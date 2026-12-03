@@ -100,6 +100,30 @@ One Linux x64 run on an AMD Ryzen 9 9950X with Node.js 24.22.3 and one small pos
 
 The 200-member sender finished 4,845 ms after restart began. Every run observed one HTTPS request per confirmed recipient and one inbox item per recipient.
 
+### Docker capacity evidence
+
+Run `pnpm node:group-docker-scale-smoke 2` on a Linux Docker host with OpenSSL. Select 2, 50, 200, or 500 participants. Each participant runs the compiled Node CLI in its own container with a persistent SQLite database and a distinct signing key and TLS certificate. The sender pairs with each recipient over a disposable internal bridge. The test provisions the signed roster before sending, confirms all recipient outbox entries, and verifies one inbox item per recipient for each post. At 200 participants it also kills and restarts the sender during a second post and verifies that a completed job stays confirmed.
+
+The fixture records queue peaks and the p95 and maximum times from outbox creation to confirmation. It samples outbox state about every 75 ms. It counts delivery attempts, TCP passive opens in the recipient namespaces, and ingress and egress bytes from `eth0` counters around the first post. The interface totals include protocol overhead and bridge traffic. The field gate still requires physical devices and representative networks. [Group release evidence](../../docs/specs/0004-group-chat-and-e2ee.md#evidence-before-release)
+
+One run on Linux x64 with an AMD Ryzen 9 9950X, Docker 29.10.0, and `node:24.22.3-bookworm-slim` recorded the following results.
+
+| Containers | Confirmed jobs | Receipt p95 | Last receipt | Peak active / deferred / sending | Recipient TCP opens |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 1 | 109 ms | 109 ms | 1 / 0 / 0 | 1 |
+| 50 | 49 | 1,154 ms | 1,247 ms | 49 / 0 / 0 | 49 |
+| 200 | 199 | 4,747 ms | 4,946 ms | 128 / 71 / 4 | 199 |
+| 500 | 499 | 11,871 ms | 12,470 ms | 128 / 371 / 4 | 499 |
+
+| Containers | Sender RX / TX bytes | Total recipient RX / TX bytes |
+| ---: | ---: | ---: |
+| 2 | 3,510 / 3,231 | 3,361 / 3,294 |
+| 50 | 161,066 / 161,418 | 260,202 / 161,066 |
+| 200 | 653,175 / 656,265 | 2,311,569 / 653,595 |
+| 500 | 1,650,437 / 1,659,711 | 12,099,147 / 1,652,789 |
+
+Each profile recorded one delivery attempt per confirmed recipient for the first post. In the 200-container fault case, all jobs for the second post were confirmed 5,114 ms after the sender restart began.
+
 ## Optional LAN discovery
 
 Build the Rust `mdns-sd` helper with `pnpm node:discovery:build`. The default executable is `native/discovery/target/release/linko-discovery`, with an `.exe` suffix on Windows. Use `LINKO_DISCOVERY_HELPER` to select an executable at another path.
