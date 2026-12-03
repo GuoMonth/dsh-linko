@@ -71,6 +71,7 @@ The two-device prototype, per-recipient three-node delivery, and signed membersh
 - `pnpm node:group-catchup-smoke` uses one explicitly paired source for signed membership. Three containers bootstrap, recover missed commits after disconnection, and deliver at the recovered head after restart. The source rejects a paired device's history request after removal, and the remaining member still catches up and receives new posts. [ADR 0015](docs/decisions/0015-signed-membership-catchup.md)
 - The loopback fault cases verify delivery after the membership signer exits, concurrent signed joins at 499 participants, and conflict quarantine after SQLite restart. A 501-member commit is refused. [Fault traces](packages/node/README.md#loopback-capacity-evidence)
 - The durable outbox admits group plans in bounded batches. `pnpm node:group-scale-smoke` passed at 2, 50, 200, and 500 principals over loopback HTTPS, with a sender restart at 200. [Admission decision](docs/decisions/0020-bounded-group-outbox-admission.md) · [Measurements](packages/node/README.md#loopback-capacity-evidence)
+- `pnpm node:group-docker-scale-smoke` verified HTTPS group delivery at 2, 50, 200, and 500 independent containers, each with its own node process and SQLite database. All recipients confirmed and each post produced one inbox entry per recipient. The 200-node run verified recovery after a forced sender restart. [Docker measurements](packages/node/README.md#docker-capacity-evidence)
 
 ### Next
 

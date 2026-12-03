@@ -1,16 +1,25 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
+import { readGroupProfiles } from "./dist/group-membership.js";
+import { NodeStore } from "./dist/store.js";
 
 const fanout = process.argv.includes("--fanout");
 const catchup = process.argv.includes("--catchup");
 const discovery = process.argv.includes("--discovery");
+const scaleIndex = process.argv.indexOf("--scale");
+const scale = scaleIndex < 0 ? undefined : Number(process.argv[scaleIndex + 1]);
+if (scale !== undefined && ![2, 50, 200, 500].includes(scale)) {
+  throw new Error("expected a 2, 50, 200, or 500 participant profile");
+}
 const work = mkdtempSync(join(tmpdir(), "linko-group-delivery-"));
 const lab = "linko-group-" + randomBytes(6).toString("hex");
 const otherLab = lab + "-other";
@@ -18,8 +27,11 @@ const image = process.env.LINKO_TEST_NODE_IMAGE ?? "node:24.22.3-bookworm-slim";
 const a = { name: lab + "-a", id: "device-a", principal: "person:a" };
 const b = { name: lab + "-b", id: "device-b", principal: "person:b" };
 const c = { name: lab + "-c", id: "device-c", principal: "person:c" };
-const devices = fanout || catchup || discovery ? [a, b, c] : [a, b];
-const groupId = fanout ? "group:fanout-fixture" : "group:pair-fixture";
+const devices = scale === undefined ? (fanout || catchup || discovery ? [a, b, c] : [a, b]) : [a, b];
+for (let index = devices.length; scale !== undefined && index < scale; index += 1) {
+  devices.push({ name: lab + "-" + index, id: "device-" + index, principal: "person:" + index });
+}
+const groupId = scale !== undefined ? "group:docker-scale-fixture" : fanout ? "group:fanout-fixture" : "group:pair-fixture";
 const membershipPath = "/v1/groups/membership";
 const inspectionPath = membershipPath + "?groupId=" + encodeURIComponent(groupId);
 const signer = { principalId: "person:authority", deviceId: "device-authority" };
@@ -27,6 +39,7 @@ const authority = generateKeyPairSync("ed25519");
 const pairingSecrets = new Map();
 const containers = new Set();
 const networks = [];
+const execDocker = promisify(execFile);
 let paused;
 let discoveryBridge = lab;
 let secondBridge = otherLab;
@@ -85,12 +98,21 @@ function pairingSecret(device, peer) {
   return pairingSecrets.get(pair);
 }
 
-function runDevice(device, peers, app, groups, peerWss = true) {
+function runDevice(device, peers, app, groups, peerWss = true, commits = []) {
   ownFile(join(device.directory, "groups.json"), JSON.stringify({ groups }));
   ownFile(join(device.directory, "peers.json"), JSON.stringify({ peers: peers.map((peer) => ({
     peerId: peer.id, label: peer.id, endpoint: "https://" + peer.name + ":8788",
     certSha256: peer.fingerprint, bearerSecret: pairingSecret(device, peer),
   })) }));
+  if (commits.length > 0) {
+    const store = new NodeStore({
+      dbPath: join(device.directory, "node.sqlite"), nodeId: device.id,
+      groupProfiles: readGroupProfiles(join(device.directory, "groups.json")),
+    });
+    try {
+      for (const commit of commits) assert.equal(store.groups.import(commit).kind, "applied");
+    } finally { store.close(); }
+  }
   const uid = process.getuid?.();
   const gid = process.getgid?.();
   const bridges = [discovery && device === c ? secondBridge : discoveryBridge];
@@ -103,7 +125,7 @@ function runDevice(device, peers, app, groups, peerWss = true) {
     "-e", "LINKO_DB=/data/node.sqlite", "-e", "LINKO_NODE_ID=" + device.id,
     "-e", "LINKO_PEERS_FILE=/data/peers.json", "-e", "LINKO_GROUPS_FILE=/data/groups.json",
     "-e", "LINKO_GROUP_SIGNING_KEY=/data/device.key", "-e", "LINKO_TLS_KEY=/data/tls.key",
-    "-e", "LINKO_TLS_CERT=/data/tls.crt", "-e", "LINKO_TEST_PEER_ACK_DELAY_MS=" + (fanout || catchup ? 0 : 2500),
+    "-e", "LINKO_TLS_CERT=/data/tls.crt", "-e", "LINKO_TEST_PEER_ACK_DELAY_MS=" + (fanout || catchup || scale !== undefined ? 0 : 2500),
     "-e", "LINKO_PEER_WSS=" + Number(peerWss),
     ...(discovery ? ["-e", "LINKO_DISCOVERY_INTERFACE=eth0", "-e", "LINKO_DISCOVERY_HELPER=/app/linko-discovery"] : []),
     image, "node", "/app/dist/cli.js");
@@ -172,7 +194,7 @@ function post(device, commandId, expected = 202, author = device.principal) {
       kind: "message.human",
       cover: { title: commandId, preview: "group fixture", actor: { kind: "human", id: author }, status: "message" },
       semantic: { intent: "inform", availableActions: [] },
-      policy: { requiresApproval: false },
+      policy: { requiresApproval: false, ...(scale === undefined ? {} : { fanoutLimit: scale - 1 }) },
     },
   }, expected);
 }
@@ -396,6 +418,104 @@ async function testDiscovery() {
   console.log("Rust discovery helpers exchanged hints on the selected bridge, excluded a reachable second bridge, and removed a stopped peer");
 }
 
+async function networkCounters() {
+  const counters = [];
+  for (let start = 0; start < devices.length; start += 16) {
+    const batch = await Promise.allSettled(devices.slice(start, start + 16).map(async (device) => {
+      const { stdout } = await execDocker("docker", ["exec", device.name, "cat",
+        "/sys/class/net/eth0/statistics/rx_bytes", "/sys/class/net/eth0/statistics/tx_bytes", "/proc/net/snmp"],
+      { encoding: "utf8", timeout: 10_000 });
+      const [rx, tx, ...snmp] = stdout.trim().split("\n");
+      const [labels, values] = snmp.filter((line) => line.startsWith("Tcp:")).map((line) => line.trim().split(/\s+/));
+      const passiveOpens = Number(values[labels.indexOf("PassiveOpens")]);
+      const metrics = { rxBytes: Number(rx), txBytes: Number(tx), passiveOpens };
+      assert.ok(Object.values(metrics).every((value) => Number.isSafeInteger(value) && value >= 0), device.id);
+      return metrics;
+    }));
+    for (const result of batch) {
+      if (result.status === "rejected") throw result.reason;
+      counters.push(result.value);
+    }
+  }
+  return counters;
+}
+
+async function testScale() {
+  const recipients = devices.slice(1);
+  const source = new DatabaseSync(join(a.directory, "node.sqlite"), { readOnly: true, timeout: 1000 });
+  const outboxRows = source.prepare(`
+    SELECT peer_id, status, attempts, created_at, updated_at FROM outbox WHERE event_id = ? ORDER BY peer_id
+  `);
+  const seenEvents = [];
+  const peaks = { active: 0, deferred: 0, sending: 0 };
+  const sample = (eventId) => {
+    const jobs = outboxRows.all(eventId);
+    const active = jobs.filter(({ status }) => ["queued", "sending", "retry_wait"].includes(status)).length;
+    const deferred = jobs.filter(({ status }) => status === "deferred").length;
+    const sending = jobs.filter(({ status }) => status === "sending").length;
+    peaks.active = Math.max(peaks.active, active);
+    peaks.deferred = Math.max(peaks.deferred, deferred);
+    peaks.sending = Math.max(peaks.sending, sending);
+    return jobs;
+  };
+  const waitForAll = (eventId) => waitFor("all group receipts", () => {
+    const rows = sample(eventId);
+    return rows.length === recipients.length && rows.every(({ status }) => status === "confirmed") && rows;
+  }, 60_000);
+  try {
+    const before = await networkCounters();
+    const { eventId } = post(a, "docker-scale");
+    seenEvents.push(eventId);
+    const jobs = await waitForAll(eventId);
+    const elapsed = jobs.map((job) => Date.parse(job.updated_at) - Date.parse(job.created_at)).sort((left, right) => left - right);
+    assert.ok(elapsed.every((value) => Number.isFinite(value) && value >= 0));
+    const after = await networkCounters();
+    const deltas = after.map((entry, index) => ({
+      rxBytes: entry.rxBytes - before[index].rxBytes,
+      txBytes: entry.txBytes - before[index].txBytes,
+      passiveOpens: entry.passiveOpens - before[index].passiveOpens,
+    }));
+    assert.ok(deltas.every((entry) => Object.values(entry).every((value) => value >= 0)));
+    const recipientTcpOpens = deltas.slice(1).reduce((sum, entry) => sum + entry.passiveOpens, 0);
+    assert.ok(recipientTcpOpens >= recipients.length);
+    assert.ok(peaks.active <= 128 && peaks.sending <= 4);
+    if (recipients.length > 128) assert.ok(peaks.deferred > 0);
+    console.log(JSON.stringify({
+      participants: devices.length, recipientsConfirmed: jobs.length,
+      p95ReceiptMs: elapsed[Math.ceil(elapsed.length * 0.95) - 1], elapsedMs: elapsed.at(-1),
+      peakActive: peaks.active, peakDeferred: peaks.deferred, peakSending: peaks.sending,
+      deliveryAttempts: jobs.reduce((sum, job) => sum + job.attempts, 0), recipientTcpOpens,
+      senderRxBytes: deltas[0].rxBytes, senderTxBytes: deltas[0].txBytes,
+      recipientRxBytes: deltas.slice(1).reduce((sum, entry) => sum + entry.rxBytes, 0),
+      recipientTxBytes: deltas.slice(1).reduce((sum, entry) => sum + entry.txBytes, 0),
+    }));
+
+    if (scale === 200) {
+      const interrupted = post(a, "docker-scale-restart");
+      seenEvents.push(interrupted.eventId);
+      const settled = await waitFor("a confirmed job alongside deferred work", () => {
+        const rows = sample(interrupted.eventId);
+        return rows.some(({ status }) => status === "deferred") && rows.find(({ status }) => status === "confirmed");
+      });
+      const restartStarted = performance.now();
+      docker("kill", "--signal", "KILL", a.name);
+      docker("start", a.name);
+      const recovered = await waitForAll(interrupted.eventId);
+      assert.deepEqual(recovered.find((job) => job.peer_id === settled.peer_id), settled);
+      console.log(JSON.stringify({ participants: devices.length, restartRecoveryMs: Math.round(performance.now() - restartStarted),
+        recipientsConfirmed: recovered.length }));
+    }
+
+    for (const recipient of recipients) {
+      const database = new DatabaseSync(join(recipient.directory, "node.sqlite"), { readOnly: true, timeout: 1000 });
+      try {
+        const inboxRows = database.prepare("SELECT event_id FROM inbox ORDER BY delivered_at").all();
+        assert.deepEqual(inboxRows.map((row) => row.event_id), seenEvents, recipient.id);
+      } finally { database.close(); }
+    }
+  } finally { source.close(); }
+}
+
 try {
   const app = stageApplication();
   for (const device of devices) prepareDevice(device);
@@ -408,17 +528,26 @@ try {
     docker("network", "create", "--internal", bridge);
     networks.push(bridge);
   }
+  const commits = [];
+  if (scale !== undefined) {
+    for (let offset = 0; offset < devices.length; offset += 250) {
+      const operations = devices.slice(offset, offset + 250).map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id }));
+      commits.push(signedCommit(commits.length + 1, commits.at(-1)?.commitHash ?? null, operations));
+    }
+  }
   for (const device of devices) {
-    const peers = discovery ? [] : devices.filter((peer) => peer !== device);
+    const peers = discovery ? [] : scale !== undefined && device !== a ? [a] : devices.filter((peer) => peer !== device);
     const profiles = catchup && device !== a
       ? groups.map((group) => ({ ...group, membershipSourcePeerId: a.id }))
       : groups;
-    runDevice(device, peers, app, discovery ? [] : profiles);
+    runDevice(device, peers, app, discovery ? [] : profiles, scale === undefined, commits);
     if (discovery && device === a) selectDiscoveryBridge();
   }
   for (const device of devices) await waitFor(device.id + " startup", () => request(device, "/v1/health").nodeId === device.id);
 
-  if (discovery) {
+  if (scale !== undefined) {
+    await testScale();
+  } else if (discovery) {
     await testDiscovery();
   } else {
     assert.deepEqual(request(a, "/v1/discovery"), { active: false, hints: [] });
@@ -433,7 +562,7 @@ try {
     else await testPair(app, groups, membership);
   }
 } catch (error) {
-  for (const device of containers) {
+  for (const device of scale === undefined ? containers : [...containers].slice(0, 3)) {
     try { console.error(docker("logs", device.name)); } catch { /* Preserve the original failure. */ }
   }
   throw error;

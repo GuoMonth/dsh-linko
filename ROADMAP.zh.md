@@ -71,6 +71,7 @@
 - `pnpm node:group-catchup-smoke` 选用一个显式配对节点作为签名成员提交来源。三个容器从空名单启动，验证断线后补齐提交，并在重启后使用恢复的成员版本投递。来源拒绝已移除设备的历史补取请求，即使该设备仍持有有效配对凭据。其余成员仍可补齐提交并接收新群帖。 [ADR 0015](docs/decisions/0015-signed-membership-catchup.zh.md)
 - 回环故障用例验证签发者退出后仍可投递、499 个成员时的并发签名加入，以及 SQLite 重启后的冲突隔离。提交触及 501 个成员时会被拒绝。 [故障轨迹](packages/node/README.zh.md#回环容量证据)
 - 持久 outbox 分批接纳群投递任务。`pnpm node:group-scale-smoke` 通过回环 HTTPS 验证 2、50、200、500 个主体，并在 200 主体用例中重启发送端。 [入队决策](docs/decisions/0020-bounded-group-outbox-admission.zh.md) · [测量结果](packages/node/README.zh.md#回环容量证据)
+- `pnpm node:group-docker-scale-smoke` 验证 2、50、200、500 个独立容器中的 HTTPS 群聊投递，每个容器有自己的节点进程和 SQLite 数据库。全部收件方均确认，每条群帖在各收件方只入箱一次。200 节点档验证了强制重启发送端后的恢复。 [Docker 测量结果](packages/node/README.zh.md#docker-容量证据)
 
 ### 下一步
 

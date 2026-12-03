@@ -44,6 +44,8 @@ jobs:
       - if: matrix.node == '24.22.3'
         run: pnpm node:group-scale-smoke 2 200 500
       - if: matrix.node == '24.22.3'
+        run: pnpm node:group-docker-scale-smoke 2
+      - if: matrix.node == '24.22.3'
         run: |
           rustup update stable --no-self-update
           rustup target add x86_64-unknown-linux-musl
