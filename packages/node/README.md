@@ -145,6 +145,14 @@ node.mesh.example.                 60 IN A   192.0.2.10
 
 Read `GET /v1/discovery` on loopback to inspect the `rendezvous` snapshot. Its hints age out according to DNS lifetimes. Pair endpoints using the usual certificate and bearer configuration. [Rendezvous protocol](../../docs/specs/0003-lan-sync-and-transport.md#configured-dns-rendezvous)
 
+### Routed Docker evidence
+
+Run `pnpm node:routed-discovery-smoke` on a Linux Docker host with OpenSSL and the Linux musl Rust target. The fixture starts three Linko nodes, a Linux router, and a CoreDNS authority on two disposable internal bridges. It uses `mdns-sd` for local discovery and Hickory for routed DNS-SD. The reader sees its local mDNS neighbor and deduplicates two DNS records for a remote endpoint. The configured peer directory still contains one explicitly paired recipient. [CoreDNS zone serving](https://coredns.io/plugins/file/)
+
+The fixture pauses the DNS authority, waits for the routed hint to expire and the resolver to show unavailable, and delivers a post to the pinned recipient while DNS is unavailable. It then resumes DNS and checks hint recovery. A route that drops traffic to the recipient forces an outbox retry. After the route is restored, the recipient resumes from its saved REST cursor and sees the post once. The test prints times for DNS hint expiry, DNS recovery, and delivery after route restoration.
+
+On Linux x64 with Docker 29.10.0 and Node.js 24.22.3, the hint expired after 14,963 ms and returned 32,422 ms after the resolver resumed. Delivery confirmed after two attempts, 233 ms after the route was restored.
+
 ## Bounded peer exchange
 
 Set `LINKO_PEER_EXCHANGE_FILE` to an owner-only JSON file such as this one. The IDs refer to entries in the paired node configuration. The node serves shares through its TLS peer listener.

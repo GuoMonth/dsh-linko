@@ -43,6 +43,7 @@
 - `pnpm test` 运行配对 TLS 用例，覆盖双向实时投递、拒绝错误证书和 Bearer、在途上限、超大消息、心跳丢失、连接退避、仅支持 HTTPS 的对端、TLS 卡住，以及回执丢失后恢复且不重复入箱或重复记录动作决策。
 - `pnpm node:recovery-smoke` 验证 HTTPS 强制重启。`pnpm node:peer-recovery-smoke` 用两个真实进程运行 WSS 配置档，覆盖接收前和持久提交后崩溃、游标追赶，以及无发现服务时更换配置端点。
 - WSS 用例也在收件节点持续运行时切断并恢复 Peer TCP 路径，检查重试状态、投递确认和从保存游标补取一条事件。 [配对传输验收](docs/specs/0003-lan-sync-and-transport.zh.md#配对传输验收)
+- Docker 路由用例通过 Linux 路由器丢弃发往配对收件方的流量。恢复路由后，重试获得确认，从保存的 REST 游标只读取到一次原事件。 [Docker 路由证据](packages/node/README.zh.md#docker-路由证据)
 
 ### 待实地验收
 
@@ -107,6 +108,7 @@
 IPv4 发现原型使用 Rust `mdns-sd` 公布和浏览服务。两个隔离网桥上的三个容器验证双网卡节点只在指定网桥公布和浏览。用例覆盖非信任提示、空 Peer 目录和服务撤回。使用 `pnpm node:discovery-smoke` 运行。 [ADR 0016](docs/decisions/0016-lan-discovery-hints.zh.md)
 
 - 配置式单播 DNS-SD 通过指定解析器和 Rust Hickory 提供有界 rendezvous 提示。原生 DNS 用例验证范围、去重、版本与过期。 [ADR 0026](docs/decisions/0026-configured-dns-rendezvous.zh.md)
+- Docker 路由用例跨两个子网验证 DNS-SD 去重、解析器失联、过期和恢复。组播提示留在本地链路，解析器失联期间仍可向显式配对的收件方投递。 [Docker 路由证据](packages/node/README.zh.md#docker-路由证据)
 - 可选的配对 HTTPS Peer 交换按显式授权共享指定端点提示，并限制有效期和轮询速率。 [ADR 0027](docs/decisions/0027-bounded-peer-exchange.zh.md)
 - 发现模拟已通过 100、1,000、10,000 和 20,000 个逻辑参与者四档。用例验证提示上限、撤回、过期和恢复，并记录真实回环 DNS 的载荷字节数。 [测量记录](packages/node/README.zh.md#模拟发现规模)
 - 完成代表性路由局域网和 Wi-Fi 的实地验证。

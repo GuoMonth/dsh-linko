@@ -43,6 +43,7 @@ Paired WSS and HTTPS recovery landed on main. Automated two-node acceptance pass
 - `pnpm test` runs the paired TLS fixtures. They cover live delivery in both directions, certificate and bearer rejection, the in-flight limit, oversized messages, heartbeat loss, reconnect backoff, HTTPS-only peers, stalled TLS, and lost receipts that recover without duplicate inbox items or action decisions.
 - `pnpm node:recovery-smoke` exercises forced restart over HTTPS. `pnpm node:peer-recovery-smoke` runs the WSS profile in two real processes and exercises crashes before receive and after durable commit, cursor catch-up, and a configured endpoint change without discovery.
 - The WSS fixture also cuts and restores the peer TCP path while the receiver stays running. It checks retry state, confirmation, and a single entry from the saved cursor. [Paired transport acceptance](docs/specs/0003-lan-sync-and-transport.md#paired-transport-acceptance)
+- The routed Docker fixture drops traffic to a paired recipient at a Linux router. Restoring the route confirms the retry and returns the original event once from the saved REST cursor. [Routed Docker evidence](packages/node/README.md#routed-docker-evidence)
 
 ### Remaining field acceptance
 
@@ -107,6 +108,7 @@ The opt-in two- and three-device profile passes automated acceptance for key lif
 The IPv4 discovery prototype uses Rust `mdns-sd` for service publication and browsing. Three containers on two isolated bridges verify that a node with two interfaces publishes and browses on the selected bridge. The test checks untrusted hints, empty peer directories, and service withdrawal. Run it with `pnpm node:discovery-smoke`. [ADR 0016](docs/decisions/0016-lan-discovery-hints.md)
 
 - Configured unicast DNS-SD adds bounded rendezvous hints through a selected resolver using Rust Hickory. The native DNS fixture verifies scope, deduplication, version, and expiry. [ADR 0026](docs/decisions/0026-configured-dns-rendezvous.md)
+- The routed Docker fixture exercises DNS-SD deduplication, resolver loss, expiry, and recovery across two subnets. Multicast hints stay on the local link, and the explicitly paired recipient remains reachable during resolver loss. [Routed Docker evidence](packages/node/README.md#routed-docker-evidence)
 - Opt-in peer exchange over paired HTTPS shares selected endpoint hints under explicit authorization, lifetime and polling limits. [ADR 0027](docs/decisions/0027-bounded-peer-exchange.md)
 - Discovery simulations passed at 100, 1,000, 10,000, and 20,000 logical participants. The fixtures verify bounded hints, withdrawal, expiry, and recovery and record actual loopback DNS payload bytes. [Measurements](packages/node/README.md#simulated-discovery-scale)
 - Complete representative routed LAN and Wi-Fi validation.

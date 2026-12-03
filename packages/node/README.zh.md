@@ -145,6 +145,14 @@ node.mesh.example.                 60 IN A   192.0.2.10
 
 通过回环 `GET /v1/discovery` 查看 `rendezvous` 快照。提示按 DNS 记录的生命周期过期。继续使用既有证书和 Bearer 配置配对端点。 [Rendezvous 协议](../../docs/specs/0003-lan-sync-and-transport.zh.md#配置式-dns-rendezvous)
 
+### Docker 路由证据
+
+在安装了 OpenSSL 和对应 Linux musl Rust 目标的 Linux Docker 主机上运行 `pnpm node:routed-discovery-smoke`。用例在两个临时内部网桥上启动三个 Linko 节点、一台 Linux 路由器和一台 CoreDNS 权威服务器。用例使用 `mdns-sd` 进行本地发现，使用 Hickory 查询跨子网的 DNS-SD。读取节点发现本地 mDNS 邻居，并将远端同一端点的两条 DNS 记录去重。配置的 Peer 目录仍只包含一个显式配对收件方。 [CoreDNS 区域服务](https://coredns.io/plugins/file/)
+
+用例暂停 DNS 权威服务器，等待跨子网提示过期和解析器显示不可用，并在 DNS 不可用期间向已固定证书的收件方投递一条群帖。随后恢复 DNS，检查提示重新出现。用例通过丢弃发往收件方的路由流量触发 outbox 重试。恢复路由后，收件方从保存的 REST 游标续读，只收到一条群帖。测试输出 DNS 提示过期、DNS 恢复及恢复路由后投递的耗时。
+
+在 Linux x64、Docker 29.10.0 和 Node.js 24.22.3 上，提示在 14,963 毫秒后过期，在解析器恢复 32,422 毫秒后重新出现。投递共尝试两次，在路由恢复 233 毫秒后确认。
+
 ## 有界 Peer 交换
 
 将 `LINKO_PEER_EXCHANGE_FILE` 设为如下仅所有者可读的 JSON 文件。设备 ID 对应配对配置中的条目。节点通过 TLS Peer 监听器提供已授权的共享。
