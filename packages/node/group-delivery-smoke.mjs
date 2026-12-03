@@ -15,6 +15,7 @@ import { NodeStore } from "./dist/store.js";
 const fanout = process.argv.includes("--fanout");
 const catchup = process.argv.includes("--catchup");
 const discovery = process.argv.includes("--discovery");
+const routed = process.argv.includes("--routed");
 const scaleIndex = process.argv.indexOf("--scale");
 const scale = scaleIndex < 0 ? undefined : Number(process.argv[scaleIndex + 1]);
 if (scale !== undefined && ![2, 50, 200, 500].includes(scale)) {
@@ -27,7 +28,7 @@ const image = process.env.LINKO_TEST_NODE_IMAGE ?? "node:24.22.3-bookworm-slim";
 const a = { name: lab + "-a", id: "device-a", principal: "person:a" };
 const b = { name: lab + "-b", id: "device-b", principal: "person:b" };
 const c = { name: lab + "-c", id: "device-c", principal: "person:c" };
-const devices = scale === undefined ? (fanout || catchup || discovery ? [a, b, c] : [a, b]) : [a, b];
+const devices = scale === undefined ? (fanout || catchup || discovery || routed ? [a, b, c] : [a, b]) : [a, b];
 for (let index = devices.length; scale !== undefined && index < scale; index += 1) {
   devices.push({ name: lab + "-" + index, id: "device-" + index, principal: "person:" + index });
 }
@@ -77,7 +78,7 @@ function stageApplication() {
   cpSync(dirname(fileURLToPath(import.meta.resolve("ws/package.json"))), join(modules, "ws"), { recursive: true });
   cpSync(join(group, "dist"), join(groupModule, "dist"), { recursive: true });
   cpSync(join(group, "package.json"), join(groupModule, "package.json"));
-  if (discovery) cpSync(buildDiscoveryHelper(), join(app, "linko-discovery"));
+  if (discovery || routed) cpSync(buildDiscoveryHelper(), join(app, "linko-discovery"));
   return app;
 }
 
@@ -98,10 +99,10 @@ function pairingSecret(device, peer) {
   return pairingSecrets.get(pair);
 }
 
-function runDevice(device, peers, app, groups, peerWss = true, commits = []) {
+function runDevice(device, peers, app, groups, { peerWss = true, commits = [], bridge, rendezvousDns } = {}) {
   ownFile(join(device.directory, "groups.json"), JSON.stringify({ groups }));
   ownFile(join(device.directory, "peers.json"), JSON.stringify({ peers: peers.map((peer) => ({
-    peerId: peer.id, label: peer.id, endpoint: "https://" + peer.name + ":8788",
+    peerId: peer.id, label: peer.id, endpoint: "https://" + (peer.address ?? peer.name) + ":8788",
     certSha256: peer.fingerprint, bearerSecret: pairingSecret(device, peer),
   })) }));
   if (commits.length > 0) {
@@ -115,7 +116,7 @@ function runDevice(device, peers, app, groups, peerWss = true, commits = []) {
   }
   const uid = process.getuid?.();
   const gid = process.getgid?.();
-  const bridges = [discovery && device === c ? secondBridge : discoveryBridge];
+  const bridges = [bridge ?? (discovery && device === c ? secondBridge : discoveryBridge)];
   if (discovery && device === a) bridges.push(secondBridge);
   docker("create", "--name", device.name, ...bridges.flatMap((bridge) => ["--network", bridge]), "--cap-drop", "ALL",
     "--security-opt", "no-new-privileges",
@@ -125,9 +126,10 @@ function runDevice(device, peers, app, groups, peerWss = true, commits = []) {
     "-e", "LINKO_DB=/data/node.sqlite", "-e", "LINKO_NODE_ID=" + device.id,
     "-e", "LINKO_PEERS_FILE=/data/peers.json", "-e", "LINKO_GROUPS_FILE=/data/groups.json",
     "-e", "LINKO_GROUP_SIGNING_KEY=/data/device.key", "-e", "LINKO_TLS_KEY=/data/tls.key",
-    "-e", "LINKO_TLS_CERT=/data/tls.crt", "-e", "LINKO_TEST_PEER_ACK_DELAY_MS=" + (fanout || catchup || scale !== undefined ? 0 : 2500),
+    "-e", "LINKO_TLS_CERT=/data/tls.crt", "-e", "LINKO_TEST_PEER_ACK_DELAY_MS=" + (fanout || catchup || routed || scale !== undefined ? 0 : 2500),
     "-e", "LINKO_PEER_WSS=" + Number(peerWss),
-    ...(discovery ? ["-e", "LINKO_DISCOVERY_INTERFACE=eth0", "-e", "LINKO_DISCOVERY_HELPER=/app/linko-discovery"] : []),
+    ...(discovery || routed ? ["-e", "LINKO_DISCOVERY_INTERFACE=eth0", "-e", "LINKO_DISCOVERY_HELPER=/app/linko-discovery"] : []),
+    ...(rendezvousDns ? ["-e", "LINKO_RENDEZVOUS_DNS=" + rendezvousDns, "-e", "LINKO_RENDEZVOUS_DOMAIN=mesh.test."] : []),
     image, "node", "/app/dist/cli.js");
   containers.add(device);
   docker("start", device.name);
@@ -269,7 +271,7 @@ async function testPair(app, groups, membership) {
 
   docker("rm", "-f", b.name);
   containers.delete(b);
-  runDevice(b, [a], app, groups, false);
+  runDevice(b, [a], app, groups, { peerWss: false });
   await waitFor("HTTPS-only recipient startup", () => request(b, "/v1/health").nodeId === b.id);
   const fallback = post(a, "https-only-recipient");
   await confirmed(a, fallback.eventId);
@@ -418,6 +420,108 @@ async function testDiscovery() {
   console.log("Rust discovery helpers exchanged hints on the selected bridge, excluded a reachable second bridge, and removed a stopped peer");
 }
 
+const routerImage = "busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e";
+const dnsImage = "coredns/coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26";
+
+function addRoute(device, destinationBridge, gateway) {
+  const subnet = docker("network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}}", destinationBridge);
+  docker("run", "--rm", "--network", "container:" + device.name, "--cap-drop", "ALL", "--cap-add", "NET_ADMIN",
+    "--security-opt", "no-new-privileges", routerImage, "ip", "route", "add", subnet, "via", gateway);
+}
+
+function startRendezvousDns(address) {
+  const directory = join(work, "dns");
+  mkdirSync(directory);
+  ownFile(join(directory, "Corefile"), "mesh.test:1053 {\n  file /zones/mesh.zone\n}\n");
+  ownFile(join(directory, "mesh.zone"), [
+    "$ORIGIN mesh.test.", "$TTL 15", "@ IN SOA ns hostmaster (1 60 60 60 15)", "@ IN NS ns",
+    "ns IN A " + address, "node IN A " + address,
+    "_linko._tcp IN PTR primary._linko._tcp", "_linko._tcp IN PTR duplicate._linko._tcp",
+    "primary._linko._tcp IN SRV 0 0 8788 node", 'primary._linko._tcp IN TXT "v=1"',
+    "duplicate._linko._tcp IN SRV 0 0 8788 node", 'duplicate._linko._tcp IN TXT "v=1"', "",
+  ].join("\n"));
+  const dns = { name: lab + "-dns" };
+  docker("create", "--name", dns.name, "--network", otherLab, "--cap-drop", "ALL", "--cap-add", "NET_BIND_SERVICE",
+    "--security-opt", "no-new-privileges", "--user", process.getuid() + ":" + process.getgid(),
+    "--mount", "type=bind,source=" + directory + ",target=/zones,readonly", dnsImage, "-conf", "/zones/Corefile");
+  containers.add(dns);
+  docker("start", dns.name);
+  return dns;
+}
+
+async function testRouted(app, groups) {
+  const router = { name: lab + "-router" };
+  docker("create", "--name", router.name, "--network", lab, "--network", otherLab, "--cap-drop", "ALL",
+    "--cap-add", "NET_ADMIN", "--security-opt", "no-new-privileges", "--sysctl", "net.ipv4.ip_forward=1",
+    routerImage, "sleep", "300");
+  containers.add(router);
+  docker("start", router.name);
+  const frontGateway = addressOn(router, lab);
+  const backGateway = addressOn(router, otherLab);
+
+  const membership = signedCommit(1, null, [a, b].map((device) => ({ kind: "add", principalId: device.principal, deviceId: device.id })));
+  runDevice(b, [a], app, groups, { bridge: otherLab, commits: [membership] });
+  addRoute(b, lab, backGateway);
+  b.address = addressOn(b, otherLab);
+  const dns = startRendezvousDns(b.address);
+  addRoute(dns, lab, backGateway);
+  runDevice(c, [], app, [], { bridge: lab });
+  runDevice(a, [b], app, groups, { bridge: lab, commits: [membership], rendezvousDns: addressOn(dns, otherLab) + ":1053" });
+  addRoute(a, otherLab, frontGateway);
+
+  const bEndpoint = "https://" + b.address + ":8788";
+  const cEndpoint = "https://" + addressOn(c, lab) + ":8788";
+  const discoveryAt = (device) => request(device, "/v1/discovery");
+  const rendezvousReady = () => {
+    const result = discoveryAt(a).rendezvous;
+    return result.active && result.hints.length > 0 && result;
+  };
+  const local = await waitFor("mDNS on the reader subnet", () => {
+    const result = discoveryAt(a);
+    return result.active && result.hints.some(({ endpoint }) => endpoint === cEndpoint) && result.hints;
+  });
+  assert.deepEqual(local.map(({ endpoint }) => endpoint), [cEndpoint]);
+  await waitFor("mDNS on the recipient subnet", () => discoveryAt(b).active);
+  assert.deepEqual(discoveryAt(b).hints, []);
+  const hint = await waitFor("routed DNS hints", rendezvousReady, 50_000);
+  assert.deepEqual(hint.hints.map(({ endpoint }) => endpoint), [bEndpoint]);
+  const peers = request(a, "/v1/peers").peers;
+  assert.deepEqual(peers.map(({ peerId }) => peerId), [b.id]);
+
+  docker("pause", dns.name);
+  paused = dns;
+  const dnsLostAt = performance.now();
+  await waitFor("rendezvous hint expiry", () => discoveryAt(a).rendezvous.hints.length === 0, 20_000);
+  const dnsExpiryMs = Math.round(performance.now() - dnsLostAt);
+  await waitFor("resolver reported unavailable", () => !discoveryAt(a).rendezvous.active, 42_000);
+  assert.deepEqual(discoveryAt(a).hints.map(({ endpoint }) => endpoint), [cEndpoint]);
+  const sent = post(a, "routed-without-dns");
+  await confirmed(a, sent.eventId, b.id);
+  assert.equal(inbox(b, sent.eventId).length, 1);
+  const dnsRestoredAt = performance.now();
+  docker("unpause", dns.name);
+  paused = undefined;
+  const restored = await waitFor("DNS hints after resume", rendezvousReady, 45_000);
+  const dnsRecoveryMs = Math.round(performance.now() - dnsRestoredAt);
+  assert.deepEqual(restored.hints.map(({ endpoint }) => endpoint), [bEndpoint]);
+  assert.deepEqual(request(a, "/v1/peers").peers, peers);
+
+  const checkpoint = sync(b).nextCursor;
+  docker("exec", router.name, "ip", "route", "add", "blackhole", b.address + "/32");
+  const blocked = post(a, "routed-blackhole");
+  await waitFor("retry while the router drops traffic", () => outbox(a, blocked.eventId, b.id)?.status === "retry_wait");
+  assert.deepEqual(sync(b, checkpoint).events, []);
+  const routeRestoredAt = performance.now();
+  docker("exec", router.name, "ip", "route", "del", "blackhole", b.address + "/32");
+  const confirmedJob = await confirmed(a, blocked.eventId, b.id);
+  const routeRecoveryMs = Math.round(performance.now() - routeRestoredAt);
+  assert.ok(confirmedJob.attempts >= 2);
+  assert.deepEqual(sync(b, checkpoint).events.map(({ eventId }) => eventId), [blocked.eventId]);
+  assert.equal(inbox(b, blocked.eventId).length, 1);
+  console.log(JSON.stringify({ dnsExpiryMs, dnsRecoveryMs, routeRecoveryMs, routeDeliveryAttempts: confirmedJob.attempts,
+    localMdnsHints: local.length, routedDnsHints: hint.hints.length, pairedPeers: peers.length }));
+}
+
 async function networkCounters() {
   const counters = [];
   for (let start = 0; start < devices.length; start += 16) {
@@ -524,7 +628,7 @@ try {
     authority: { ...signer, publicKey: authority.publicKey.export({ type: "spki", format: "pem" }) },
     deviceKeys: Object.fromEntries(devices.map((device) => [device.id, device.publicKey])),
   }];
-  for (const bridge of discovery ? [lab, otherLab] : [lab]) {
+  for (const bridge of discovery || routed ? [lab, otherLab] : [lab]) {
     docker("network", "create", "--internal", bridge);
     networks.push(bridge);
   }
@@ -535,17 +639,20 @@ try {
       commits.push(signedCommit(commits.length + 1, commits.at(-1)?.commitHash ?? null, operations));
     }
   }
-  for (const device of devices) {
+  const standardDevices = routed ? [] : devices;
+  for (const device of standardDevices) {
     const peers = discovery ? [] : scale !== undefined && device !== a ? [a] : devices.filter((peer) => peer !== device);
     const profiles = catchup && device !== a
       ? groups.map((group) => ({ ...group, membershipSourcePeerId: a.id }))
       : groups;
-    runDevice(device, peers, app, discovery ? [] : profiles, scale === undefined, commits);
+    runDevice(device, peers, app, discovery ? [] : profiles, { peerWss: scale === undefined, commits });
     if (discovery && device === a) selectDiscoveryBridge();
   }
-  for (const device of devices) await waitFor(device.id + " startup", () => request(device, "/v1/health").nodeId === device.id);
+  for (const device of standardDevices) await waitFor(device.id + " startup", () => request(device, "/v1/health").nodeId === device.id);
 
-  if (scale !== undefined) {
+  if (routed) {
+    await testRouted(app, groups);
+  } else if (scale !== undefined) {
     await testScale();
   } else if (discovery) {
     await testDiscovery();
