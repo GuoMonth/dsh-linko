@@ -2,7 +2,9 @@
 
 [English](ROADMAP.md) | 中文
 
-本 Roadmap 先降低不确定性，再增加范围。每个阶段都需要 fixture、故障轨迹和复盘记录。新的传输方式不能弥补状态转移未定义的问题。
+阶段 0 至 6 已完成下述范围内的 MVP 和原型里程碑。路线图记录可复现的检查、测试环境和覆盖缺口。涉及实体部署的结论须有对应硬件和网络的测量结果。
+
+本路线图的验证基线为提交 `1e326d4`。主分支 CI 在 Node.js 24.22.3 和 26.13.1 上通过。更大规模的 Docker 档位在测量说明所列主机上单独运行。 [主分支 CI](https://github.com/GuoMonth/dsh-linko/actions/runs/47116095825) · [Docker 测量结果](packages/node/README.zh.md#docker-容量证据)
 
 ## 阶段 0——锁定契约并删减
 
@@ -30,7 +32,7 @@
 
 ## 阶段 2——配对的双节点传输
 
-配对 WSS 与 HTTPS 恢复已合并到主分支。合并后，Node.js 24.22.3 和 26.13.1 上的双节点自动化验收均通过。阶段 2 仍待完成实体网络验证。 [PR #3](https://github.com/GuoMonth/dsh-linko/pull/3) · [传输决策](docs/decisions/0010-wss-live-session-and-recovery.zh.md) · [主分支 CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46592583502)
+配对 WSS 与 HTTPS 恢复原型已实现，并通过自动化验收。 [PR #3](https://github.com/GuoMonth/dsh-linko/pull/3) · [传输决策](docs/decisions/0010-wss-live-session-and-recovery.zh.md)
 
 ### 已实现
 
@@ -43,11 +45,11 @@
 - `pnpm test` 运行配对 TLS 用例，覆盖双向实时投递、拒绝错误证书和 Bearer、在途上限、超大消息、心跳丢失、连接退避、仅支持 HTTPS 的对端、TLS 卡住，以及回执丢失后恢复且不重复入箱或重复记录动作决策。
 - `pnpm node:recovery-smoke` 验证 HTTPS 强制重启。`pnpm node:peer-recovery-smoke` 用两个真实进程运行 WSS 配置档，覆盖接收前和持久提交后崩溃、游标追赶，以及无发现服务时更换配置端点。
 - WSS 用例也在收件节点持续运行时切断并恢复 Peer TCP 路径，检查重试状态、投递确认和从保存游标补取一条事件。 [配对传输验收](docs/specs/0003-lan-sync-and-transport.zh.md#配对传输验收)
-- Docker 路由用例通过 Linux 路由器丢弃发往配对收件方的流量。恢复路由后，重试获得确认，从保存的 REST 游标只读取到一次原事件。 [Docker 路由证据](packages/node/README.zh.md#docker-路由证据)
+- `pnpm node:routed-discovery-smoke` 在 Docker 中通过 Linux 路由器丢弃发往配对收件方的流量。恢复路由后，重试获得确认，从保存的 REST 游标只读取到一次原事件。 [Docker 路由证据](packages/node/README.zh.md#docker-路由证据)
 
-### 待实地验收
+### 覆盖限制
 
-在有代表性的实体网络上测试防火墙拦截、Wi-Fi 客户端隔离和真实设备休眠恢复。记录网络从暂时不可用到重新可达后的恢复过程，验证 outbox 确认和 REST 追赶能够收敛，且不会重复入箱或重复记录动作决策。
+部署防火墙拦截、Wi-Fi 客户端隔离和实体设备休眠恢复尚未验证。传输规格给出在两台实体设备上记录恢复与去重结果的方法。 [实地验证方法](docs/specs/0003-lan-sync-and-transport.zh.md#配对传输验收)
 
 ## 阶段 3——信封 UI 与 Agent 策略
 
@@ -62,7 +64,7 @@
 
 ## 阶段 4a——基于事件日志的群聊
 
-双设备原型、三节点逐收件方投递和签名成员补取已合并到主分支。阶段 4a 正在推进。 [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [PR #6](https://github.com/GuoMonth/dsh-linko/pull/6) · [PR #7](https://github.com/GuoMonth/dsh-linko/pull/7)
+群投递原型已实现，并通过逐收件方投递、签名成员恢复及回环和 Docker 容量档位的自动化验收。 [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [PR #6](https://github.com/GuoMonth/dsh-linko/pull/6) · [PR #7](https://github.com/GuoMonth/dsh-linko/pull/7)
 
 ### 已实现与验证
 
@@ -74,14 +76,10 @@
 - 持久 outbox 分批接纳群投递任务。`pnpm node:group-scale-smoke` 通过回环 HTTPS 验证 2、50、200、500 个主体，并在 200 主体用例中重启发送端。 [入队决策](docs/decisions/0020-bounded-group-outbox-admission.zh.md) · [测量结果](packages/node/README.zh.md#回环容量证据)
 - `pnpm node:group-docker-scale-smoke` 验证 2、50、200、500 个独立容器中的 HTTPS 群聊投递，每个容器有自己的节点进程和 SQLite 数据库。全部收件方均确认，每条群帖在各收件方只入箱一次。200 节点档验证了强制重启发送端后的恢复。 [Docker 测量结果](packages/node/README.zh.md#docker-容量证据)
 
-### 下一步
+### 覆盖限制
 
-- 任何可选的共享回执都应限定覆盖范围与数量，并通过单播发送。
-
-### 剩余发布验收
-
-- 完成阶段 2 的防火墙拦截、Wi-Fi 客户端隔离、实体设备休眠与恢复验证。
-- 按实际设备数复测各档容量。记录 p95 延迟、字节数、连接数、队列深度、回执放大和恢复时间。纳入上限处并发加入、签发者丢失、冲突隔离和重连的故障轨迹。 [群聊规格](docs/specs/0004-group-chat-and-e2ee.zh.md#发布前证据)
+- 2、50、200、500 台实体设备的群容量尚未测量。涉及实体部署的结论须有对应设备数的测量结果和故障轨迹。 [群聊规格](docs/specs/0004-group-chat-and-e2ee.zh.md#部署结论所需证据)
+- 已读状态留在本地。将来的共享回执配置须限定覆盖范围并使用单播。 [回执范围](docs/specs/0004-group-chat-and-e2ee.zh.md#投递与回执)
 
 ## 阶段 4b——消息层 E2EE
 
@@ -101,21 +99,21 @@
 - 过时的加密备份保持密封，由获准的新设备重新加入。真实节点用例验证控制窗口过期、新消息投递与旧密文拒绝。 [ADR 0031](docs/decisions/0031-stale-mls-state-recovery.zh.md)
 - 可选的配对密文信箱在无 MLS 状态的中继保存签名 OpenMLS 帖子。真实节点用例中断并重启中继，并验证作者离线时接收者仍能解密恢复的帖子。 [ADR 0029](docs/decisions/0029-mls-ciphertext-mailbox.zh.md)
 
-可选的两台至三台设备配置已通过密钥生命周期、移除、离线恢复和中继密文的自动化验收。
+可选的两节点和三节点配置已通过密钥生命周期、移除、离线恢复和中继密文的自动化验收。三个以上活跃设备的 MLS 行为尚未验证。
 
 ## 阶段 5——发现与有界交换
 
-IPv4 发现原型使用 Rust `mdns-sd` 公布和浏览服务。两个隔离网桥上的三个容器验证双网卡节点只在指定网桥公布和浏览。用例覆盖非信任提示、空 Peer 目录和服务撤回。使用 `pnpm node:discovery-smoke` 运行。 [ADR 0016](docs/decisions/0016-lan-discovery-hints.zh.md)
+IPv4 发现原型已通过本地组播、配置式 DNS-SD 和有界 Peer 交换的自动化验收。两个隔离网桥上的三个容器验证 Rust `mdns-sd` 辅助进程在双网卡节点的指定接口上公布和浏览。`pnpm node:discovery-smoke` 还验证非信任提示、空 Peer 目录和服务撤回。 [ADR 0016](docs/decisions/0016-lan-discovery-hints.zh.md)
 
 - 配置式单播 DNS-SD 通过指定解析器和 Rust Hickory 提供有界 rendezvous 提示。原生 DNS 用例验证范围、去重、版本与过期。 [ADR 0026](docs/decisions/0026-configured-dns-rendezvous.zh.md)
 - Docker 路由用例跨两个子网验证 DNS-SD 去重、解析器失联、过期和恢复。组播提示留在本地链路，解析器失联期间仍可向显式配对的收件方投递。 [Docker 路由证据](packages/node/README.zh.md#docker-路由证据)
 - 可选的配对 HTTPS Peer 交换按显式授权共享指定端点提示，并限制有效期和轮询速率。 [ADR 0027](docs/decisions/0027-bounded-peer-exchange.zh.md)
-- 发现模拟已通过 100、1,000、10,000 和 20,000 个逻辑参与者四档。用例验证提示上限、撤回、过期和恢复，并记录真实回环 DNS 的载荷字节数。 [测量记录](packages/node/README.zh.md#模拟发现规模)
-- 完成代表性路由局域网和 Wi-Fi 的实地验证。
+- `pnpm node:discovery-scale-smoke` 覆盖 100、1,000、10,000 和 20,000 个逻辑参与者。Node 模拟验证提示上限、撤回、过期和恢复。Rust DNS 用例在同样的规模档位记录回环 UDP 查询次数和载荷字节数。 [测量与运行命令](packages/node/README.zh.md#模拟发现规模)
 - 分开发现、查询扩展和反熵预算；不增加应用层路由器或正文洪泛。
-- 将 1 万至 2 万局域网参与者作为测量目标，不作为已支持容量声明。
 
-退出证据：在代表性局域网/Wi-Fi 中报告 Peer 度数、组播、字节、重复、陈旧状态、队列深度和恢复。
+### 覆盖限制
+
+代表性路由局域网和 Wi-Fi 上的发现行为尚未实测。实地网络预算报告应记录 Peer 度数、组播、字节数、重复、陈旧提示、队列深度和恢复。1 万至 2 万参与者仍是测量目标。
 
 ## 阶段 6——DeepSeek Harness 插件
 

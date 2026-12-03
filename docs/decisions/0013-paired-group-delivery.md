@@ -16,4 +16,4 @@ Use the current event log, cursor, and outbox. Each group post has one remote jo
 
 Manual membership import and the two-device roster define the initial verification surface. Automatic membership distribution and multi-device fan-out need separate recovery and budget evidence. The prototype protects transport with paired TLS and authenticates membership and posts with signatures. Message-layer confidentiality remains the Phase 4b gate.
 
-The Docker fixture exercises isolated process and network faults on one host. Release acceptance also needs physical LAN and Wi-Fi tests and measurements at the planned device counts. [Group specification](../specs/0004-group-chat-and-e2ee.md)
+The Docker fixture exercises isolated process and network faults on one host. Deployment capacity claims require measurements at the stated device counts on representative physical networks. [Group specification](../specs/0004-group-chat-and-e2ee.md#evidence-for-deployment-claims)
