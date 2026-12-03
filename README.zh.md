@@ -21,7 +21,7 @@ Linko 已进入可运行的早期 MVP。本仓库仍采用规格驱动：运行�
 
 MVP 包含 SQLite 节点和以人为先的信封收件箱。显式配对的节点通过 WSS 交换实时信封和投递回执，使用证书指纹固定、Bearer 认证和持久 HTTPS 重试。回环 WebSocket 提示 UI 更新，UI 通过 REST 追赶。TypeScript DSH companion bridge 通过本地 API 提供 `ask`、`inbox`、`inspect`、`draft`、`approve` 和 `reply`。
 
-群投递使用签名成员名单和签名帖子。可选 OpenMLS 配置保护两台或三台设备的帖子。发现模拟覆盖从 100 到 20,000 个逻辑参与者，代表性物理局域网和 Wi-Fi 的实地验收仍待完成。 [路线图](ROADMAP.zh.md)
+群投递使用签名成员名单和签名帖子。可选 OpenMLS 配置已在两节点和三节点用例中验证。群投递通过单台主机上的 500 容器测试，发现模拟覆盖最多 20,000 个逻辑参与者。部署防火墙、Wi-Fi 客户端隔离、真机休眠恢复和实体网络容量尚未验证。 [验证与覆盖范围](ROADMAP.zh.md)
 
 - 产品范围：[English](docs/specs/0001-product-scope.md) · [中文](docs/specs/0001-product-scope.zh.md)
 - 架构：[English](docs/architecture.md) · [中文](docs/architecture.zh.md)

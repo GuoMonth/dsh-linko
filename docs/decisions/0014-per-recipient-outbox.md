@@ -16,4 +16,4 @@ The default fan-out limit is two remote recipients. A larger signed fan-out budg
 
 ## Evidence
 
-The three-node fixture pauses one recipient, confirms delivery to the other, then restarts the sender and resumes the paused recipient. It checks that the confirmed delivery stays complete and the paused recipient catches up once on the original event ID. Capacity and physical network measurements remain Phase 4a release evidence. [Group specification](../specs/0004-group-chat-and-e2ee.md)
+The three-node fixture pauses one recipient, confirms delivery to the other, then restarts the sender and resumes the paused recipient. It checks that the confirmed delivery stays complete and the paused recipient catches up once on the original event ID. Phase 4a records capacity benchmarks and gaps in physical coverage. [Roadmap evidence](../../ROADMAP.md#phase-4a--groups-over-the-event-log)

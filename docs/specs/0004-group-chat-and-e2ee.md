@@ -2,7 +2,7 @@
 
 English | [中文](0004-group-chat-and-e2ee.zh.md)
 
-The paired delivery prototype uses a designated membership authority. Group release and encryption still have separate decision gates.
+The paired delivery prototype uses a designated membership authority. The roadmap records separate evidence for group delivery and message-layer encryption.
 
 ## Count the actual participants
 
@@ -138,8 +138,8 @@ An operator can designate a paired relay for up to four protected groups. The re
 
 The relay keeps a copy for up to 15 minutes while the membership head is current and unquarantined. It accepts up to 32 copies per recipient and 128 total. A recipient requests its own page of up to two copies and verifies each sender, roster, and signature before local durable insertion. The recipient acknowledges a copy after insertion. The same event ID drives mailbox and direct delivery deduplication. Failed relay requests leave the existing direct outbox and locally accepted inbox entries intact. [Mailbox decision](../decisions/0029-mls-ciphertext-mailbox.md) · [Operator setup](../../packages/node/README.md#optional-mls-ciphertext-mailbox)
 
-## Evidence before release
+## Evidence for deployment claims
 
-Separate the delivery milestone from the E2EE milestone. The 500 profile needs 2/50/200/500-principal tests at the actual supported device count. Record p95 latency, sender/receiver bytes, queue depth, connection count, receipt amplification, and recovery time.
+The repository reports the group delivery and E2EE profiles separately. Delivery has loopback and Docker results at 2, 50, 200, and 500 principals. The opt-in MLS profile has two- and three-node integration results. [Roadmap evidence](../../ROADMAP.md#phase-4a--groups-over-the-event-log)
 
-Required scenarios: concurrent cap-boundary joins, signer loss, conflicting versions, offline members, stale keys, device replacement, removals, late messages, denied history, partial body fetch, and any optional relay failure. Passing a simulation does not establish capacity on Wi-Fi; record hardware, traffic, retention, and network assumptions.
+A physical capacity claim for the 500 profile needs tests at 2, 50, 200, and 500 actual devices. Record p95 latency, sender and receiver bytes, queue depth, connection count, receipt amplification, recovery time, and the hardware, traffic, retention, and network assumptions. Include fault traces for concurrent joins at the cap, signer loss, conflicting versions, offline members, stale keys, device replacement, removals, late messages, denied history, partial body fetch, and failure of any relay in the tested profile.

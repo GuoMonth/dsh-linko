@@ -2,7 +2,9 @@
 
 English | [中文](ROADMAP.zh.md)
 
-This roadmap reduces uncertainty before adding breadth. Every phase needs a fixture, a failure trace, and a review record. A new transport cannot compensate for an undefined state transition.
+The MVP and prototype milestones through Phase 6 are complete for the profiles described below. The roadmap records reproducible checks, their environments, and the gaps in coverage. Claims about a physical deployment require measurements from that hardware and network.
+
+The verified baseline is commit `1e326d4`. Main branch CI passed on Node.js 24.22.3 and 26.13.1. The larger Docker profiles were run separately on the host described in the measurement notes. [Main branch CI](https://github.com/GuoMonth/dsh-linko/actions/runs/47116095825) · [Docker measurements](packages/node/README.md#docker-capacity-evidence)
 
 ## Phase 0 — Cut and pin the contract
 
@@ -30,7 +32,7 @@ Exit evidence: `pnpm contract:smoke`, `pnpm smoke`, and `pnpm web:smoke` pass; t
 
 ## Phase 2 — Paired two-node transport
 
-Paired WSS and HTTPS recovery landed on main. Automated two-node acceptance passed on Node.js 24.22.3 and 26.13.1 after the merge. Phase 2 remains open for physical network validation. [PR #3](https://github.com/GuoMonth/dsh-linko/pull/3) · [Transport decision](docs/decisions/0010-wss-live-session-and-recovery.md) · [Main branch CI](https://github.com/GuoMonth/dsh-linko/actions/runs/46592583502)
+The paired WSS and HTTPS recovery prototype is implemented and passes automated acceptance. [PR #3](https://github.com/GuoMonth/dsh-linko/pull/3) · [Transport decision](docs/decisions/0010-wss-live-session-and-recovery.md)
 
 ### Implemented
 
@@ -43,11 +45,11 @@ Paired WSS and HTTPS recovery landed on main. Automated two-node acceptance pass
 - `pnpm test` runs the paired TLS fixtures. They cover live delivery in both directions, certificate and bearer rejection, the in-flight limit, oversized messages, heartbeat loss, reconnect backoff, HTTPS-only peers, stalled TLS, and lost receipts that recover without duplicate inbox items or action decisions.
 - `pnpm node:recovery-smoke` exercises forced restart over HTTPS. `pnpm node:peer-recovery-smoke` runs the WSS profile in two real processes and exercises crashes before receive and after durable commit, cursor catch-up, and a configured endpoint change without discovery.
 - The WSS fixture also cuts and restores the peer TCP path while the receiver stays running. It checks retry state, confirmation, and a single entry from the saved cursor. [Paired transport acceptance](docs/specs/0003-lan-sync-and-transport.md#paired-transport-acceptance)
-- The routed Docker fixture drops traffic to a paired recipient at a Linux router. Restoring the route confirms the retry and returns the original event once from the saved REST cursor. [Routed Docker evidence](packages/node/README.md#routed-docker-evidence)
+- `pnpm node:routed-discovery-smoke` drops traffic to a paired recipient at a Linux router in Docker. Restoring the route confirms the retry and returns the original event once from the saved REST cursor. [Routed Docker evidence](packages/node/README.md#routed-docker-evidence)
 
-### Remaining field acceptance
+### Coverage limits
 
-Exercise firewall blocking, Wi-Fi client isolation, and actual device sleep and resume on representative physical networks. Record the transition from retryable unavailability to recovery after reachability returns. Verify that outbox confirmation and REST catch-up converge without duplicate inbox items or action decisions.
+Deployment firewall blocking, Wi-Fi client isolation, and sleep and resume on physical devices are unverified. The transport specification describes how to record recovery and deduplication on two physical devices. [Field procedure](docs/specs/0003-lan-sync-and-transport.md#paired-transport-acceptance)
 
 ## Phase 3 — Envelope UI and Agent policy
 
@@ -62,7 +64,7 @@ Acceptance evidence comes from `pnpm test`, `pnpm contract:smoke`, `pnpm bridge:
 
 ## Phase 4a — Groups over the event log
 
-The two-device prototype, per-recipient three-node delivery, and signed membership catch-up landed on main. Phase 4a is in progress. [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [PR #6](https://github.com/GuoMonth/dsh-linko/pull/6) · [PR #7](https://github.com/GuoMonth/dsh-linko/pull/7)
+The group delivery prototype is implemented and passes automated acceptance for per-recipient delivery, signed membership recovery, and the loopback and Docker capacity profiles. [PR #5](https://github.com/GuoMonth/dsh-linko/pull/5) · [PR #6](https://github.com/GuoMonth/dsh-linko/pull/6) · [PR #7](https://github.com/GuoMonth/dsh-linko/pull/7)
 
 ### Implemented and verified
 
@@ -74,14 +76,10 @@ The two-device prototype, per-recipient three-node delivery, and signed membersh
 - The durable outbox admits group plans in bounded batches. `pnpm node:group-scale-smoke` passed at 2, 50, 200, and 500 principals over loopback HTTPS, with a sender restart at 200. [Admission decision](docs/decisions/0020-bounded-group-outbox-admission.md) · [Measurements](packages/node/README.md#loopback-capacity-evidence)
 - `pnpm node:group-docker-scale-smoke` verified HTTPS group delivery at 2, 50, 200, and 500 independent containers, each with its own node process and SQLite database. All recipients confirmed and each post produced one inbox entry per recipient. The 200-node run verified recovery after a forced sender restart. [Docker measurements](packages/node/README.md#docker-capacity-evidence)
 
-### Next
+### Coverage limits
 
-- Scope and bound any optional shared receipts and send them by unicast.
-
-### Remaining release acceptance
-
-- Complete Phase 2 field validation for firewall blocking, Wi-Fi client isolation, and physical device sleep and resume.
-- Repeat capacity measurements at the actual device counts. Record p95 latency, bytes, connections, queue depth, receipt amplification, and recovery time. Include fault traces for concurrent joins at the cap, signer loss, conflict quarantine, and reconnect. [Group specification](docs/specs/0004-group-chat-and-e2ee.md#evidence-before-release)
+- Capacity at 2, 50, 200, and 500 physical devices is unmeasured. A claim about a physical deployment requires measurements and fault traces at the stated device count. [Group specification](docs/specs/0004-group-chat-and-e2ee.md#evidence-for-deployment-claims)
+- Read state stays local. A future shared-receipt profile would use bounded coverage and unicast delivery. [Receipt scope](docs/specs/0004-group-chat-and-e2ee.md#delivery-and-receipts)
 
 ## Phase 4b — Message-layer E2EE
 
@@ -101,21 +99,21 @@ The offline experiment uses OpenMLS 0.9.2 to exercise serialized Welcome, missed
 - A stale encrypted backup stays sealed while a fresh authorized device rejoins. The real-node fixture verifies the expired control window, new delivery, and denial of previous ciphertext. [ADR 0031](docs/decisions/0031-stale-mls-state-recovery.md)
 - The optional paired ciphertext mailbox stores signed OpenMLS posts on a relay without MLS state. The real-node fixture cuts access to the relay, restarts it, and opens a recovered post while the author is offline. [ADR 0029](docs/decisions/0029-mls-ciphertext-mailbox.md)
 
-The opt-in two- and three-device profile passes automated acceptance for key lifecycle, removal, offline recovery, and relay ciphertext.
+The opt-in two- and three-node profile passes automated acceptance for key lifecycle, removal, offline recovery, and relay ciphertext. MLS behavior above three active devices is unverified.
 
 ## Phase 5 — Discovery and bounded exchange
 
-The IPv4 discovery prototype uses Rust `mdns-sd` for service publication and browsing. Three containers on two isolated bridges verify that a node with two interfaces publishes and browses on the selected bridge. The test checks untrusted hints, empty peer directories, and service withdrawal. Run it with `pnpm node:discovery-smoke`. [ADR 0016](docs/decisions/0016-lan-discovery-hints.md)
+The IPv4 discovery prototype passes automated acceptance for local multicast, configured DNS-SD, and bounded peer exchange. Three containers on two isolated bridges verify that the Rust `mdns-sd` helper publishes and browses on the selected interface of a dual-interface node. `pnpm node:discovery-smoke` also checks untrusted hints, empty peer directories, and service withdrawal. [ADR 0016](docs/decisions/0016-lan-discovery-hints.md)
 
 - Configured unicast DNS-SD adds bounded rendezvous hints through a selected resolver using Rust Hickory. The native DNS fixture verifies scope, deduplication, version, and expiry. [ADR 0026](docs/decisions/0026-configured-dns-rendezvous.md)
 - The routed Docker fixture exercises DNS-SD deduplication, resolver loss, expiry, and recovery across two subnets. Multicast hints stay on the local link, and the explicitly paired recipient remains reachable during resolver loss. [Routed Docker evidence](packages/node/README.md#routed-docker-evidence)
 - Opt-in peer exchange over paired HTTPS shares selected endpoint hints under explicit authorization, lifetime and polling limits. [ADR 0027](docs/decisions/0027-bounded-peer-exchange.md)
-- Discovery simulations passed at 100, 1,000, 10,000, and 20,000 logical participants. The fixtures verify bounded hints, withdrawal, expiry, and recovery and record actual loopback DNS payload bytes. [Measurements](packages/node/README.md#simulated-discovery-scale)
-- Complete representative routed LAN and Wi-Fi validation.
+- `pnpm node:discovery-scale-smoke` exercises 100, 1,000, 10,000, and 20,000 logical participants. The Node simulation verifies bounded hints, withdrawal, expiry, and recovery. The Rust DNS fixture records query counts and payload bytes over loopback UDP at the same sizes. [Measurements and commands](packages/node/README.md#simulated-discovery-scale)
 - Keep discovery, query expansion, and anti-entropy budgets separate; add no application-layer router or payload flooding.
-- Treat the 10,000–20,000 LAN participant envelope as a measurement target, not a supported capacity claim.
 
-Exit evidence: a network budget report covers peer degree, multicast, bytes, duplicates, stale state, queue depth, and recovery on representative LAN/Wi-Fi networks.
+### Coverage limits
+
+Discovery on representative routed LAN and Wi-Fi networks is unmeasured. A field network budget report would record peer degree, multicast, bytes, duplicates, stale hints, queue depth, and recovery. The 10,000–20,000 participant range remains a measurement target.
 
 ## Phase 6 — DeepSeek Harness plugin
 
