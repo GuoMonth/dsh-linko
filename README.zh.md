@@ -33,6 +33,17 @@ MVP 包含 SQLite 节点和以人为先的信封收件箱。显式配对的节�
 - DSH companion bridge：[English](packages/bridge/README.md) · [中文](packages/bridge/README.zh.md)
 - 信封收件箱 UI：[English](packages/web/DESIGN.md) · [中文](packages/web/DESIGN.zh.md)
 
+## 运行 npm alpha 版
+
+`alpha` 标签发布后，可用 npm 安装节点、收件箱和 companion CLI。使用 Node.js 24.x 中的 24.22.3 及以上版本，或 26.13.1 及以上版本。
+
+```sh
+npm install -g @dsh-linko/node@alpha @dsh-linko/web@alpha @dsh-linko/bridge@alpha
+linko-node
+```
+
+在第二个终端运行 `linko-web`，再打开 `http://127.0.0.1:4173/`。用 `linko-dsh inbox` 可读取同一个本地收件箱。局域网发现和 OpenMLS 使用单独构建并在节点上配置的 Rust 辅助程序。 [节点指南](packages/node/README.zh.md) · [npm 发布流程](CONTRIBUTING.zh.md#npm-发布)
+
 ## 设计方向
 
 第一版物理存储是一个 TypeScript 节点后的一个 SQLite 数据库。不可变事件内容是持久事实。投递尝试、已读、审批和通知是本地运行状态。[传输决策](docs/decisions/0010-wss-live-session-and-recovery.zh.md) 使用 WSS 实时投递、SQLite outbox 与 HTTPS 重试，并通过 REST 游标追赶本地状态。未来可以把声明物化为图视图。

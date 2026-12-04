@@ -13,6 +13,8 @@
     "typecheck": "tsc --noEmit && pnpm --recursive typecheck",
     "lint": "oxlint .",
     "test": "vitest run",
+    "npm:pack": "node scripts/npm-release.mjs pack",
+    "npm:smoke": "node scripts/npm-release.mjs smoke",
     "node:build": "pnpm group:build && tsc -p packages/node/tsconfig.json",
     "node:start": "pnpm node:build && node packages/node/dist/cli.js",
     "node:smoke": "pnpm node:build && node packages/node/smoke.mjs",

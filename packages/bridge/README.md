@@ -39,6 +39,8 @@ These cuts keep the bridge replaceable. A different host or client can implement
 
 ## API and CLI
 
+Install the published alpha with `npm install -g @dsh-linko/bridge@alpha` to run `linko-dsh inbox`. To import the bridge in another project, install `@dsh-linko/bridge@alpha` as a local dependency.
+
 ```ts
 import { createDshCompanionBridge, LinkoLocalClient } from '@dsh-linko/bridge';
 

@@ -28,6 +28,8 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm npm:pack
+      - run: pnpm npm:smoke
       - run: pnpm smoke
       - run: pnpm group:build
       - run: pnpm node:outbox-smoke

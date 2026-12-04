@@ -33,6 +33,17 @@ Group delivery uses signed membership and signed posts. The opt-in OpenMLS profi
 - DSH companion bridge: [English](packages/bridge/README.md) · [中文](packages/bridge/README.zh.md)
 - Envelope inbox UI: [English](packages/web/DESIGN.md) · [中文](packages/web/DESIGN.zh.md)
 
+## Run the npm alpha
+
+Once the `alpha` tag is available, install the node, inbox, and companion CLI with npm. Use Node.js 24.22.3 or later in the 24.x series, or 26.13.1 or later.
+
+```sh
+npm install -g @dsh-linko/node@alpha @dsh-linko/web@alpha @dsh-linko/bridge@alpha
+linko-node
+```
+
+In a second terminal, run `linko-web` and open `http://127.0.0.1:4173/`. Use `linko-dsh inbox` to read the same local inbox. LAN discovery and OpenMLS use separately built Rust helpers configured on the node. [Node guide](packages/node/README.md) · [npm release process](CONTRIBUTING.md#npm-releases)
+
 ## Design direction
 
 The first physical store is one SQLite database behind one TypeScript node. Immutable event content is durable. Delivery attempts, read state, approvals, and notifications are local operational state. The [transport decision](docs/decisions/0010-wss-live-session-and-recovery.md) uses WSS for live delivery, the SQLite outbox and HTTPS for delivery retries, and REST cursors for local catch-up. A graph can later be materialized as a view over claims.

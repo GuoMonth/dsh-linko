@@ -1,14 +1,31 @@
 {
   "name": "@dsh-linko/group",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0-alpha.1",
   "type": "module",
   "description": "Experimental dependency-free deterministic group membership kernel for Linko's planned 500-principal profile.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/GuoMonth/dsh-linko.git",
+    "directory": "packages/group"
+  },
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "files": ["dist"],
   "exports": {
     ".": {
       "types": "./src/index.ts",
       "default": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
     }
   },
   "scripts": {

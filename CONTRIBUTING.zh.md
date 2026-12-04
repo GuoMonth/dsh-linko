@@ -22,6 +22,16 @@ Linko 处于早期的规格驱动阶段。设计评审本身就是贡献，不�
 - 将 Vitest 用例放在 `packages/<package>/tests/` 下，命名为 `*.spec.ts`。测试公开行为，进程重启、构建产物入口和跨包集成继续由相应的冒烟测试覆盖。
 - 文档变更运行 `pnpm docs:check`。涉及运行时边界的改动运行 [CI](.github/workflows/ci.yml) 中对应的冒烟测试。
 
+## npm 发布
+
+根 workspace 保持私有。将 Node、Group、Bridge 和 Web 的包版本统一为 `X.Y.Z-alpha.N`。从干净检出运行 `pnpm install --frozen-lockfile` 和 `pnpm npm:pack` 完成构建和打包。pnpm 会解析 Node 归档中的 workspace 依赖。运行 `pnpm npm:smoke`，用 npm 将归档安装到临时项目并验证已安装的命令。
+
+在 `main` 上运行 [npm alpha release](https://github.com/GuoMonth/dsh-linko/actions/workflows/npm-release.yml)。关闭 **Publish** 时，流程构建并测试可下载的 tarball。开启后，流程从 Group 开始，把同一批已验证归档发布到 `alpha` 标签，再从 npm 做一次全新安装。发布中断后可从同一源码版本恢复。已发布的包必须与归档的完整性校验值一致。
+
+首发可由 `@dsh-linko` npm scope 的所有者使用 npm 账号和双重验证交互式发布已验证的归档。若从 CI 首发，在 GitHub 的 **npm** 环境中创建 **NPM_BOOTSTRAP_TOKEN**，填入短期 npm 细粒度发布令牌。令牌仅授予 `@dsh-linko` 的发布权限，并为这次非交互首发开启 bypass 2FA。环境部署分支限制为 `main`。 [npm 令牌配置](https://docs.npmjs.com/creating-and-viewing-authentication-tokens/) · [GitHub 环境设置](https://github.com/GuoMonth/dsh-linko/settings/environments)
+
+四个包建好后，为每个包配置 Trusted Publisher，GitHub 所有者填 `GuoMonth`，仓库填 `dsh-linko`，工作流填 `npm-release.yml`，环境填 `npm`，并允许 `npm publish`。删除首发密钥，后续发布通过 OIDC 认证。 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
+
 ## Rust 工具链
 
 通过 rustup 安装 Rust，用 `rustup update stable` 更新。`rust-toolchain.toml` 选择 stable 并包含 Rustfmt 与 Clippy。提交 Cargo 锁文件，构建和测试使用 `--locked`。 [Rustup 工具链](https://rust-lang.github.io/rustup/concepts/toolchains.html)

@@ -39,6 +39,8 @@ Bridge 暴露六个操作：
 
 ## API 与 CLI
 
+通过 `npm install -g @dsh-linko/bridge@alpha` 安装已发布的 alpha 版，即可运行 `linko-dsh inbox`。在其他项目中导入 Bridge 时，将 `@dsh-linko/bridge@alpha` 安装为本地依赖。
+
 ```ts
 import { createDshCompanionBridge, LinkoLocalClient } from '@dsh-linko/bridge';
 

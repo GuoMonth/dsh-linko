@@ -20,6 +20,7 @@ const paired = [
   'docs/specs/0008-action-policy-boundary.md',
   'docs/review.md',
   'packages/web/DESIGN.md',
+  'packages/web/README.md',
   'packages/node/README.md',
   'packages/bridge/README.md',
   'docs/decisions/README.md',

@@ -1,0 +1,73 @@
+name: npm alpha release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified archives to npm under the alpha tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.11.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm npm:pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages
+          path: build/npm/*.tgz
+          if-no-files-found: error
+
+  install:
+    needs: pack
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24.22.3', '26.13.1']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: build/npm
+      - run: node scripts/npm-release.mjs smoke
+
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: install
+    runs-on: ubuntu-latest
+    environment: npm
+    concurrency: npm-alpha-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: build/npm
+      - run: node scripts/npm-release.mjs publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+      - run: node scripts/npm-release.mjs smoke-registry
