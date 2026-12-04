@@ -6,6 +6,10 @@ This package runs one durable Linko node with a SQLite database. The local HTTP 
 
 ## Run one node
 
+Install the published alpha with `npm install -g @dsh-linko/node@alpha` and run `linko-node`. For optional discovery or OpenMLS, build the Rust helpers from the matching source version and set the helper paths explicitly.
+
+From a source checkout, use these commands.
+
 ```sh
 pnpm node:start
 pnpm node:smoke

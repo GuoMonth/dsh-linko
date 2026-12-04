@@ -22,6 +22,16 @@ Use pnpm 12 and TypeScript 7. Linko requires Node.js 24.22.3 or later within the
 - Place Vitest specs under `packages/<package>/tests/` as `*.spec.ts`. Test public behavior and keep process restarts, compiled entry points, and package integration covered by their smoke checks.
 - Run `pnpm docs:check` for documentation and the affected smoke commands from [CI](.github/workflows/ci.yml) for changes that cross runtime boundaries.
 
+## npm releases
+
+Keep the root workspace private. Bump the node, group, bridge, and web manifests to the same `X.Y.Z-alpha.N` version. Build and pack from a clean checkout with `pnpm install --frozen-lockfile` and `pnpm npm:pack`. pnpm resolves the workspace dependency in the Node archive. Run `pnpm npm:smoke` to install the archives into a temporary project with npm and exercise the installed commands.
+
+Run [npm alpha release](https://github.com/GuoMonth/dsh-linko/actions/workflows/npm-release.yml) on `main`. Leave **Publish** off to build and test downloadable tarballs. With **Publish** on, the workflow publishes the same tested archives under `alpha`, starting with Group, and checks a fresh install from npm. An interrupted run can resume from the same source version. Already published packages must match the archive integrity.
+
+For the first publish, an owner of the `@dsh-linko` npm scope can publish the verified archives interactively using their npm account and 2FA. For a CI bootstrap, place a short-lived npm granular publish token in **NPM_BOOTSTRAP_TOKEN** in the GitHub **npm** environment. Scope the token to `@dsh-linko` publish access and enable bypass 2FA for this non-interactive first publish. Restrict the environment to `main`. [npm token setup](https://docs.npmjs.com/creating-and-viewing-authentication-tokens/) · [GitHub environments](https://github.com/GuoMonth/dsh-linko/settings/environments)
+
+Once the four packages exist, configure a Trusted Publisher for each with GitHub owner `GuoMonth`, repository `dsh-linko`, workflow `npm-release.yml`, environment `npm`, and permission to run `npm publish`. Remove the bootstrap secret so subsequent publishes use OIDC. [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
+
 ## Rust toolchain
 
 Install Rust through rustup and use `rustup update stable` to update it. `rust-toolchain.toml` selects stable and includes Rustfmt and Clippy. Keep Cargo lockfiles checked in and use `--locked` for builds and tests. [Rustup toolchains](https://rust-lang.github.io/rustup/concepts/toolchains.html)

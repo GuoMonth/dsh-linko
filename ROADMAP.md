@@ -126,6 +126,10 @@ Status: replaceable local companion bridge contract complete; host-specific Harn
 
 Exit evidence: `pnpm bridge:contract:smoke` runs an Agent request through Linko, queries the inbox, inspects it, creates a reply draft, records approval, commits a reply, and checks the CLI adapter. The bridge can be replaced by another client without changing the Linko wire contract.
 
+## npm alpha distribution
+
+The npm profile packages the node, group dependency, inbox, and companion bridge. CI installs the tarballs with npm on both supported Node.js floors and exercises the installed commands. The alpha workflow verifies the same archives before publishing. Discovery and OpenMLS helpers are configured separately. [Installation](README.md#run-the-npm-alpha) · [Release process](CONTRIBUTING.md#npm-releases)
+
 ## Parking lot
 
 No phase or release date is committed for DHT, Merkle synchronization, blockchain consensus, a graph database, QUIC/WebTransport/libp2p, >500-member groups, >1,000-peer operations, or Rust/WASM. Each needs a measured bottleneck, bounded scope, fallback behavior, and a fresh review.

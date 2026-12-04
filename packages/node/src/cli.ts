@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { readGroupProfiles, readGroupSigningKey } from "./group-membership.js";
 import { mlsKeySource } from "./mls-key-file.js";

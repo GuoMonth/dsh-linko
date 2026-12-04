@@ -1,10 +1,24 @@
 {
   "name": "@dsh-linko/web",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0-alpha.1",
   "type": "module",
   "description": "Linko envelope inbox — a dependency-free local-first UI.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/GuoMonth/dsh-linko.git",
+    "directory": "packages/web"
+  },
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "files": ["dist", "scripts/serve.mjs", "README.zh.md"],
+  "bin": {
+    "linko-web": "scripts/serve.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "serve": "node scripts/serve.mjs",

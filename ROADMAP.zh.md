@@ -126,6 +126,10 @@ IPv4 发现原型已通过本地组播、配置式 DNS-SD 和有界 Peer 交换�
 
 退出证据：`pnpm bridge:contract:smoke` 将 Agent 请求送入 Linko，查询收件箱、查看详情、生成回复草稿、记录批准、提交回复并检查 CLI 适配器。替换为其他 Client 时无需修改 Linko 线协议。
 
+## npm alpha 分发
+
+npm 配置分发节点、群聊依赖、收件箱和 companion bridge。CI 在两个受支持的 Node.js 最低版本上用 npm 安装 tarball，并验证已安装的命令。alpha 工作流在发布前验证同一批归档。发现和 OpenMLS 辅助程序需单独配置。 [安装方法](README.zh.md#运行-npm-alpha-版) · [发布流程](CONTRIBUTING.zh.md#npm-发布)
+
 ## 停车场
 
 DHT、Merkle 同步、区块链共识、图数据库、QUIC/WebTransport/libp2p、超过 500 人的群、超过 1,000 Peer 的运行能力和 Rust/WASM 都没有阶段或发布日期。它们需要测量瓶颈、有界范围、回退行为和新的复盘记录。
