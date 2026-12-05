@@ -44,6 +44,17 @@ linko-node
 
 In a second terminal, run `linko-web` and open `http://127.0.0.1:4173/`. Use `linko-dsh inbox` to read the same local inbox. LAN discovery and OpenMLS use separately built Rust helpers configured on the node. [Node guide](packages/node/README.md) · [npm release process](CONTRIBUTING.md#npm-releases)
 
+## Install the DSH plugin
+
+Install Linko in a personal DSH Web profile with DSH `0.2.2-rc.5` or `0.2.3-alpha.3` and the Node.js versions above.
+
+```sh
+dsh plugin --profile web add dsh-linko@0.1.0-alpha.2
+dsh web
+```
+
+Open the **Linko inbox** URL printed at startup. The DSH agent can list recent messages, inspect one message, and prepare a reply draft. Use the Web inbox for human approval and sending. See the [plugin guide](packages/node/README.md#deepseek-harness-plugin) to connect an existing paired node.
+
 ## Design direction
 
 The first physical store is one SQLite database behind one TypeScript node. Immutable event content is durable. Delivery attempts, read state, approvals, and notifications are local operational state. The [transport decision](docs/decisions/0010-wss-live-session-and-recovery.md) uses WSS for live delivery, the SQLite outbox and HTTPS for delivery retries, and REST cursors for local catch-up. A graph can later be materialized as a view over claims.
@@ -52,7 +63,7 @@ The network uses ordinary IP and authenticated TCP/TLS connections, with explici
 
 ## DeepSeek Harness fit
 
-Linko is intended to be a community plugin and companion protocol for the DeepSeek Harness ecosystem. It follows the Harness model that capabilities are composable plugins, while keeping the Linko protocol independently usable by other agents and clients.
+Linko installs as one community plugin. The companion protocol remains independently usable by other agents and clients.
 
 ## Contributing
 

@@ -32,6 +32,8 @@ alpha 发布四个无 scope 的包，分别是 `dsh-linko`、`dsh-linko-group`�
 
 四个包建好后，为每个包配置 Trusted Publisher，GitHub 所有者填 `GuoMonth`，仓库填 `dsh-linko`，工作流填 `npm-release.yml`，环境填 `npm`，并允许 `npm publish`。删除首发密钥，后续发布通过 OIDC 认证。 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
 
+打包后运行 `node scripts/dsh-smoke.mjs 0.2.2-rc.5`，用隔离的 DSH Web profile 验证 bundle。CI 也验证 `0.2.3-alpha.3`。发布顺序为 Group、Bridge、Web、Node bundle。选中 **Market** 后，工作流在通过 npm 安装验收后将 `dsh-linko` 的 npm `latest` 标签移到已验证版本。此操作需要在 `NPM_BOOTSTRAP_TOKEN` 中配置有权写入 `dsh-linko` 的短期 npm 令牌。维护者也可执行 `npm dist-tag add dsh-linko@<version> latest` 提升已验证版本。市场条目指向 `packages/node`。 [市场目录投稿指南](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
+
 ## Rust 工具链
 
 通过 rustup 安装 Rust，用 `rustup update stable` 更新。`rust-toolchain.toml` 选择 stable 并包含 Rustfmt 与 Clippy。提交 Cargo 锁文件，构建和测试使用 `--locked`。 [Rustup 工具链](https://rust-lang.github.io/rustup/concepts/toolchains.html)

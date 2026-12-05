@@ -1,8 +1,8 @@
 {
   "name": "dsh-linko",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "type": "module",
-  "description": "Local-first Linko node with SQLite storage and paired delivery.",
+  "description": "Local-first Linko collaboration inbox, DSH tools, and paired node.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -10,9 +10,14 @@
     "directory": "packages/node"
   },
   "engines": {
-    "node": "^24.22.3 || >=26.13.1"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "0.2.2-rc.5 || 0.2.3-alpha.3"
   },
-  "files": ["dist", "README.zh.md"],
+  "main": "./dist/dsh-plugin.js",
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  },
+  "files": ["dist", "cordis.patch.yml", "README.zh.md"],
   "bin": {
     "linko-node": "dist/cli.js"
   },
@@ -23,7 +28,21 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@deepseek-ai/schemastery": "3.19.0",
+    "dsh-linko-bridge": "workspace:*",
     "dsh-linko-group": "workspace:*",
+    "dsh-linko-web": "workspace:*",
     "ws": "8.22.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5 || 0.2.3-alpha.3"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-tools": { "optional": true }
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-app-boot": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5"
   }
 }

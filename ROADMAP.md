@@ -117,7 +117,7 @@ Discovery on representative routed LAN and Wi-Fi networks is unmeasured. A field
 
 ## Phase 6 — DeepSeek Harness plugin
 
-Status: replaceable local companion bridge contract complete; host-specific Harness integration remains out of scope.
+Status: the local companion bridge and the native DSH Web bundle are implemented.
 
 - Package a dependency-free TypeScript companion bridge with explicit host and local-client faces; it does not copy or depend on DeepSeek Harness source.
 - Expose `ask`, `inbox`, `inspect`, `draft`, `approve`, and `reply` through the existing loopback REST contract, plus a JSON CLI adapter.
@@ -125,6 +125,8 @@ Status: replaceable local companion bridge contract complete; host-specific Harn
 - Keep non-loopback APIs, peer transport, discovery, signatures, E2EE, LLM prompting, and host scheduling outside this bridge.
 
 Exit evidence: `pnpm bridge:contract:smoke` runs an Agent request through Linko, queries the inbox, inspects it, creates a reply draft, records approval, commits a reply, and checks the CLI adapter. The bridge can be replaced by another client without changing the Linko wire contract.
+
+The native bundle starts the Web inbox and registers three read-and-draft tools. The installed tarball smoke runs the DSH tool pipeline on DSH `0.2.2-rc.5` with Node.js 24.22.3 and `0.2.3-alpha.3` with Node.js 26.13.1. It verifies one bundle registration, tool input and output, the inbox's approval HTTP contract, database recovery, and uninstall. The fixture runs without an external model provider. [Bundle decision](docs/decisions/0032-native-dsh-plugin.md)
 
 ## npm alpha distribution
 

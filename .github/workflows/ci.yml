@@ -13,7 +13,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['24.22.3', '26.13.1']
+        include:
+          - node: '24.22.3'
+            dsh: '0.2.2-rc.5'
+          - node: '26.13.1'
+            dsh: '0.2.3-alpha.3'
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -30,6 +34,7 @@ jobs:
       - run: pnpm test
       - run: pnpm npm:pack
       - run: pnpm npm:smoke
+      - run: node scripts/dsh-smoke.mjs ${{ matrix.dsh }}
       - run: pnpm smoke
       - run: pnpm group:build
       - run: pnpm node:outbox-smoke

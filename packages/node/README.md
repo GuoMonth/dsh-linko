@@ -4,6 +4,31 @@ English | [中文](README.zh.md)
 
 This package runs one durable Linko node with a SQLite database. The local HTTP API is loopback-only. Paired nodes use a separate TLS listener for WSS delivery and HTTPS retries, with a pinned certificate and a per-peer bearer secret.
 
+## DeepSeek Harness plugin
+
+Install `dsh-linko@0.1.0-alpha.2` into a personal DSH Web profile. DSH registers one Linko bundle and npm resolves the inbox, bridge, and group packages. The plugin starts a local node and inbox on separate loopback ports. Open the **Linko inbox** URL printed at startup or returned by `linko_inbox`. The URL changes when DSH restarts. The profile keeps its SQLite data under `linko/node.sqlite`.
+
+| Tool | Result |
+| --- | --- |
+| `linko_inbox` | Up to 50 message summaries, with a default of 20, and the browser inbox URL |
+| `linko_inspect` | The title, kind, and up to 32,000 UTF-16 code units of inline text for one event |
+| `linko_draft` | A proposed reply for one event, returned to the DSH session for review |
+
+Use the Web inbox to record decisions and send messages. Drafts returned to DSH are uncommitted. Tool results may be included in context sent to the configured model provider. Use a profile and provider you trust with the selected inbox data.
+
+For paired delivery, run a standalone node with explicit peer configuration and bind the plugin to its loopback API. Add this row to the DSH profile's `cordis.patch.yml`:
+
+```yaml
+- id: linko
+  config:
+    apiBase: http://127.0.0.1:8787
+    webPort: 4173
+```
+
+Set `LINKO_ALLOWED_ORIGINS=http://127.0.0.1:4173` on that node. Restart the profile to apply the connection settings. The profile starts the inbox and uses the standalone node for data. The default managed node has no peers or discovery.
+
+Remove the plugin with `dsh plugin --profile web remove dsh-linko`. DSH releases the managed listeners when the plugin unloads and retains the profile's inbox database.
+
 ## Run one node
 
 Install the published alpha with `npm install -g dsh-linko@alpha` and run `linko-node`. For optional discovery or OpenMLS, build the Rust helpers from the matching source version and set the helper paths explicitly.

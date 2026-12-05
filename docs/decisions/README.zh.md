@@ -35,3 +35,4 @@
 - [0029 MLS 密文信箱](0029-mls-ciphertext-mailbox.zh.md)
 - [0030 有界 MLS 控制历史](0030-bounded-mls-control-history.zh.md)
 - [0031 从过时 MLS 状态恢复到新设备](0031-stale-mls-state-recovery.zh.md)
+- [0032 DSH Web 原生插件](0032-native-dsh-plugin.zh.md)
