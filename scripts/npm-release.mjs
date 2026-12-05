@@ -15,9 +15,9 @@ const packages = ["group", "node", "bridge", "web"].map((kind) => {
   const directory = join(root, "packages", kind);
   const manifest = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
   const { name, version } = manifest;
-  assert.equal(name, "@dsh-linko/" + kind);
+  assert.equal(name, kind === "node" ? "dsh-linko" : "dsh-linko-" + kind);
   assert.ok(version && !manifest.private);
-  return { kind, name, version, directory, archive: join(destination, `dsh-linko-${kind}-${version}.tgz`) };
+  return { kind, name, version, directory, archive: join(destination, `${name}-${version}.tgz`) };
 });
 assert.equal(new Set(packages.map(({ version }) => version)).size, 1, "Package versions must match");
 
@@ -87,12 +87,12 @@ async function smoke(fromRegistry) {
         assert.equal(manifest.exports["."].types, "./dist/index.d.ts");
         accessSync(join(path, "dist/index.d.ts"));
       }
-      if (kind === "node") assert.equal(manifest.dependencies["@dsh-linko/group"], packages[0].version);
+      if (kind === "node") assert.equal(manifest.dependencies["dsh-linko-group"], packages[0].version);
     }
     execFileSync(process.execPath, ["--input-type=module", "-e", `
       import assert from "node:assert/strict";
-      import { applyCommits } from "@dsh-linko/group";
-      import { createDshCompanionBridge } from "@dsh-linko/bridge";
+      import { applyCommits } from "dsh-linko-group";
+      import { createDshCompanionBridge } from "dsh-linko-bridge";
       assert.equal(typeof applyCommits, "function");
       assert.equal(typeof createDshCompanionBridge, "function");
     `], { cwd: directory, stdio: "inherit" });

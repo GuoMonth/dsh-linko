@@ -5,7 +5,7 @@
 启动本地 Linko 节点后，安装已发布的 alpha 版并启动收件箱。
 
 ```sh
-npm install -g @dsh-linko/web@alpha
+npm install -g dsh-linko-web@alpha
 linko-web
 ```
 

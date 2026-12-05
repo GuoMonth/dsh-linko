@@ -1,5 +1,5 @@
 {
-  "name": "@dsh-linko/group",
+  "name": "dsh-linko-group",
   "version": "0.1.0-alpha.1",
   "type": "module",
   "description": "Experimental dependency-free deterministic group membership kernel for Linko's planned 500-principal profile.",

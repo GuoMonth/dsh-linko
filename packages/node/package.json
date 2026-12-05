@@ -1,5 +1,5 @@
 {
-  "name": "@dsh-linko/node",
+  "name": "dsh-linko",
   "version": "0.1.0-alpha.1",
   "type": "module",
   "description": "Local-first Linko node with SQLite storage and paired delivery.",
@@ -23,7 +23,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@dsh-linko/group": "workspace:*",
+    "dsh-linko-group": "workspace:*",
     "ws": "8.22.0"
   }
 }

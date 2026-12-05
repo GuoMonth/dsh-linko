@@ -28,7 +28,7 @@ Linko 处于早期的规格驱动阶段。设计评审本身就是贡献，不�
 
 在 `main` 上运行 [npm alpha release](https://github.com/GuoMonth/dsh-linko/actions/workflows/npm-release.yml)。关闭 **Publish** 时，流程构建并测试可下载的 tarball。开启后，流程从 Group 开始，把同一批已验证归档发布到 `alpha` 标签，再从 npm 做一次全新安装。发布中断后可从同一源码版本恢复。已发布的包必须与归档的完整性校验值一致。
 
-首发可由 `@dsh-linko` npm scope 的所有者使用 npm 账号和双重验证交互式发布已验证的归档。若从 CI 首发，在 GitHub 的 **npm** 环境中创建 **NPM_BOOTSTRAP_TOKEN**，填入短期 npm 细粒度发布令牌。令牌仅授予 `@dsh-linko` 的发布权限，并为这次非交互首发开启 bypass 2FA。环境部署分支限制为 `main`。 [npm 令牌配置](https://docs.npmjs.com/creating-and-viewing-authentication-tokens/) · [GitHub 环境设置](https://github.com/GuoMonth/dsh-linko/settings/environments)
+alpha 发布四个无 scope 的包，分别是 `dsh-linko`、`dsh-linko-group`、`dsh-linko-bridge` 和 `dsh-linko-web`。维护者可从 Group 开始，用 `npm publish <archive> --tag alpha` 和双重验证交互式发布已验证的归档。若从 CI 首发，在 GitHub 的 **npm** 环境中创建 **NPM_BOOTSTRAP_TOKEN**，填入有权发布新无 scope 包的短期 npm 细粒度令牌。为这次非交互首发开启 bypass 2FA，并将环境部署分支限制为 `main`。 [无 scope 包发布](https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages/) · [GitHub 环境设置](https://github.com/GuoMonth/dsh-linko/settings/environments)
 
 四个包建好后，为每个包配置 Trusted Publisher，GitHub 所有者填 `GuoMonth`，仓库填 `dsh-linko`，工作流填 `npm-release.yml`，环境填 `npm`，并允许 `npm publish`。删除首发密钥，后续发布通过 OIDC 认证。 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
 

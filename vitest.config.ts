@@ -4,7 +4,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   resolve: {
     alias: {
-      '@dsh-linko/group': fileURLToPath(new URL('./packages/group/src/index.ts', import.meta.url)),
+      'dsh-linko-group': fileURLToPath(new URL('./packages/group/src/index.ts', import.meta.url)),
     },
   },
   test: {

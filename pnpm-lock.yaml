@@ -219,7 +219,7 @@ importers:
 
   packages/node:
     dependencies:
-      '@dsh-linko/group':
+      dsh-linko-group:
         specifier: workspace:*
         version: link:../group
       ws:
