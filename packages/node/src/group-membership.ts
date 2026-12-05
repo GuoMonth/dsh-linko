@@ -12,7 +12,7 @@ import {
   type GroupState,
   type SignedMembershipCommit,
   type SignerIdentity,
-} from "@dsh-linko/group";
+} from "dsh-linko-group";
 import { MAX_ENVELOPE_BYTES, policyRecord, policyTimestamp } from "./agent-policy.js";
 import { requireMessageProtection } from "./mls-envelope.js";
 import { StoreError } from "./store-error.js";

@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-`@dsh-linko/bridge` 是 DSH 风格 Host 与一个本地 Linko 节点之间的小型、可替换 TypeScript 适配器。它定义 Host 侧工具契约，不导入、复制或依赖 DeepSeek Harness 源码。Bridge 将契约翻译为 Linko 已有的 loopback REST API；不会增加节点路由，也不会修改 node 和 web package。
+`dsh-linko-bridge` 是 DSH 风格 Host 与一个本地 Linko 节点之间的小型、可替换 TypeScript 适配器。它定义 Host 侧工具契约，不导入、复制或依赖 DeepSeek Harness 源码。Bridge 将契约翻译为 Linko 已有的 loopback REST API；不会增加节点路由，也不会修改 node 和 web package。
 
 ## 契约
 
@@ -39,10 +39,10 @@ Bridge 暴露六个操作：
 
 ## API 与 CLI
 
-通过 `npm install -g @dsh-linko/bridge@alpha` 安装已发布的 alpha 版，即可运行 `linko-dsh inbox`。在其他项目中导入 Bridge 时，将 `@dsh-linko/bridge@alpha` 安装为本地依赖。
+通过 `npm install -g dsh-linko-bridge@alpha` 安装已发布的 alpha 版，即可运行 `linko-dsh inbox`。在其他项目中导入 Bridge 时，将 `dsh-linko-bridge@alpha` 安装为本地依赖。
 
 ```ts
-import { createDshCompanionBridge, LinkoLocalClient } from '@dsh-linko/bridge';
+import { createDshCompanionBridge, LinkoLocalClient } from 'dsh-linko-bridge';
 
 const bridge = createDshCompanionBridge({
   client: new LinkoLocalClient('http://127.0.0.1:8787'),

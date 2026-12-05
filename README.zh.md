@@ -38,7 +38,7 @@ MVP 包含 SQLite 节点和以人为先的信封收件箱。显式配对的节�
 `alpha` 标签发布后，可用 npm 安装节点、收件箱和 companion CLI。使用 Node.js 24.x 中的 24.22.3 及以上版本，或 26.13.1 及以上版本。
 
 ```sh
-npm install -g @dsh-linko/node@alpha @dsh-linko/web@alpha @dsh-linko/bridge@alpha
+npm install -g dsh-linko@alpha dsh-linko-web@alpha dsh-linko-bridge@alpha
 linko-node
 ```
 

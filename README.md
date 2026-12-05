@@ -38,7 +38,7 @@ Group delivery uses signed membership and signed posts. The opt-in OpenMLS profi
 Once the `alpha` tag is available, install the node, inbox, and companion CLI with npm. Use Node.js 24.22.3 or later in the 24.x series, or 26.13.1 or later.
 
 ```sh
-npm install -g @dsh-linko/node@alpha @dsh-linko/web@alpha @dsh-linko/bridge@alpha
+npm install -g dsh-linko@alpha dsh-linko-web@alpha dsh-linko-bridge@alpha
 linko-node
 ```
 

@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
+import { canonicalUnsignedCommitBytes } from "dsh-linko-group";
 import { readGroupProfiles } from "./dist/group-membership.js";
 import { NodeStore } from "./dist/store.js";
 
@@ -71,7 +71,7 @@ function stageApplication() {
   const app = join(work, "app");
   const modules = join(app, "node_modules");
   const group = join(import.meta.dirname, "../group");
-  const groupModule = join(modules, "@dsh-linko/group");
+  const groupModule = join(modules, "dsh-linko-group");
   mkdirSync(groupModule, { recursive: true });
   writeFileSync(join(app, "package.json"), JSON.stringify({ type: "module" }));
   cpSync(join(import.meta.dirname, "dist"), join(app, "dist"), { recursive: true });

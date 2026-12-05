@@ -6,7 +6,7 @@
 
 ## 运行单个节点
 
-通过 `npm install -g @dsh-linko/node@alpha` 安装已发布的 alpha 版，再运行 `linko-node`。若启用发现或 OpenMLS，从对应版本的源码构建 Rust 辅助程序，并显式配置可执行文件路径。
+通过 `npm install -g dsh-linko@alpha` 安装已发布的 alpha 版，再运行 `linko-node`。若启用发现或 OpenMLS，从对应版本的源码构建 Rust 辅助程序，并显式配置可执行文件路径。
 
 在源码检出中使用以下命令。
 

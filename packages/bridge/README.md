@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-`@dsh-linko/bridge` is a small, replaceable TypeScript adapter between a DSH-style host and one local Linko node. It defines a host-facing tool contract without importing, copying, or depending on DeepSeek Harness source. The bridge translates the contract to Linko's existing loopback REST API; it does not add node routes or change the node and web packages.
+`dsh-linko-bridge` is a small, replaceable TypeScript adapter between a DSH-style host and one local Linko node. It defines a host-facing tool contract without importing, copying, or depending on DeepSeek Harness source. The bridge translates the contract to Linko's existing loopback REST API; it does not add node routes or change the node and web packages.
 
 ## Contract
 
@@ -39,10 +39,10 @@ These cuts keep the bridge replaceable. A different host or client can implement
 
 ## API and CLI
 
-Install the published alpha with `npm install -g @dsh-linko/bridge@alpha` to run `linko-dsh inbox`. To import the bridge in another project, install `@dsh-linko/bridge@alpha` as a local dependency.
+Install the published alpha with `npm install -g dsh-linko-bridge@alpha` to run `linko-dsh inbox`. To import the bridge in another project, install `dsh-linko-bridge@alpha` as a local dependency.
 
 ```ts
-import { createDshCompanionBridge, LinkoLocalClient } from '@dsh-linko/bridge';
+import { createDshCompanionBridge, LinkoLocalClient } from 'dsh-linko-bridge';
 
 const bridge = createDshCompanionBridge({
   client: new LinkoLocalClient('http://127.0.0.1:8787'),

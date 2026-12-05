@@ -1,5 +1,5 @@
 {
-  "name": "@dsh-linko/bridge",
+  "name": "dsh-linko-bridge",
   "version": "0.1.0-alpha.1",
   "type": "module",
   "description": "A replaceable local TypeScript companion bridge for Linko and DSH-style hosts.",

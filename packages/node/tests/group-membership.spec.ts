@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { canonicalUnsignedCommitBytes, type MembershipOperation } from "@dsh-linko/group";
+import { canonicalUnsignedCommitBytes, type MembershipOperation } from "dsh-linko-group";
 import { afterEach, expect, test } from "vitest";
 import type { GroupProfile } from "../src/group-membership.js";
 import { createPeerDelivery, encodePeerFrame } from "../src/peer-transport.js";

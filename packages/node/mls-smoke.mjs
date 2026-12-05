@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { canonicalUnsignedCommitBytes } from "@dsh-linko/group";
+import { canonicalUnsignedCommitBytes } from "dsh-linko-group";
 import { DIRECT_DELIVERY_PATH, GROUP_COMMITS_PATH, MLS_BOOTSTRAP_PATH, MLS_MAILBOX_PATH, MLS_REJOIN_PATH, MLS_REMOVAL_PATH, postPairedJson } from "./dist/peer-transport.js";
 import { fetchEnvelopes, openProtectedPost } from "../web/dist/api.js";
 import { peerGate } from "./smoke-peer-gate.mjs";

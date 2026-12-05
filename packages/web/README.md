@@ -5,7 +5,7 @@ English | [中文](README.zh.md)
 After starting a local Linko node, install the published alpha and start the inbox.
 
 ```sh
-npm install -g @dsh-linko/web@alpha
+npm install -g dsh-linko-web@alpha
 linko-web
 ```
 
