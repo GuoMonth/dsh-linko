@@ -159,20 +159,20 @@ export class DshCompanionBridge implements BridgeTools {
     });
   }
 
-  async inbox(input: InboxInput = {}): Promise<InboxResult> {
+  async inbox(input: InboxInput = {}, signal?: AbortSignal): Promise<InboxResult> {
     const value = inputObject(input, "inbox input") as InboxInput;
     if (value.limit !== undefined && (!Number.isInteger(value.limit) || value.limit < 1)) throw new TypeError("limit must be a positive integer");
-    return this.client.inbox(value.limit);
+    return this.client.inbox(value.limit, signal);
   }
 
-  async inspect(value: string): Promise<LinkoEvent> {
-    return this.client.inspect(eventId(value));
+  async inspect(value: string, signal?: AbortSignal): Promise<LinkoEvent> {
+    return this.client.inspect(eventId(value), signal);
   }
 
-  async draft(input: DraftInput): Promise<DraftResult> {
+  async draft(input: DraftInput, signal?: AbortSignal): Promise<DraftResult> {
     const value = inputObject(input, "draft input") as unknown as DraftInput;
     const id = eventId(value.eventId);
-    const parent = await this.client.inspect(id);
+    const parent = await this.client.inspect(id, signal);
     return { draft: replyDraft({ ...value, eventId: id }, parent), parent };
   }
 

@@ -35,3 +35,4 @@ Decision records capture choices that affect the product boundary, protocol, or 
 - [0029 MLS ciphertext mailbox](0029-mls-ciphertext-mailbox.md)
 - [0030 Bounded MLS control history](0030-bounded-mls-control-history.md)
 - [0031 Fresh-device recovery from stale MLS state](0031-stale-mls-state-recovery.md)
+- [0032 Native DSH Web plugin](0032-native-dsh-plugin.md)

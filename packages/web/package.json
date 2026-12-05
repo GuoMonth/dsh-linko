@@ -1,6 +1,6 @@
 {
   "name": "dsh-linko-web",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "type": "module",
   "description": "Linko envelope inbox — a dependency-free local-first UI.",
   "license": "MIT",
@@ -12,7 +12,13 @@
   "engines": {
     "node": "^24.22.3 || >=26.13.1"
   },
-  "files": ["dist", "scripts/serve.mjs", "README.zh.md"],
+  "files": ["dist", "scripts/serve.mjs", "scripts/inbox-server.mjs", "scripts/inbox-server.d.mts", "README.zh.md"],
+  "exports": {
+    "./inbox-server": {
+      "types": "./scripts/inbox-server.d.mts",
+      "default": "./scripts/inbox-server.mjs"
+    }
+  },
   "bin": {
     "linko-web": "scripts/serve.mjs"
   },

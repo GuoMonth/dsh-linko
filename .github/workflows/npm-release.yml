@@ -7,6 +7,10 @@ on:
         description: Publish the verified archives to npm under the alpha tag
         type: boolean
         default: false
+      market:
+        description: Also promote the verified Linko plugin to the npm tag used by DSH Market
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,9 +40,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['24.22.3', '26.13.1']
+        include:
+          - node: '24.22.3'
+            dsh: '0.2.2-rc.5'
+          - node: '26.13.1'
+            dsh: '0.2.3-alpha.3'
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.11.2
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
@@ -47,6 +58,7 @@ jobs:
           name: npm-packages
           path: build/npm
       - run: node scripts/npm-release.mjs smoke
+      - run: node scripts/dsh-smoke.mjs ${{ matrix.dsh }}
 
   publish:
     if: inputs.publish && github.ref == 'refs/heads/main'
@@ -59,6 +71,9 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.11.2
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
@@ -71,3 +86,8 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
       - run: node scripts/npm-release.mjs smoke-registry
+      - run: node scripts/dsh-smoke.mjs 0.2.2-rc.5 --registry
+      - if: inputs.market
+        run: node scripts/npm-release.mjs promote-market
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}

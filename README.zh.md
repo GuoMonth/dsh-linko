@@ -44,6 +44,17 @@ linko-node
 
 在第二个终端运行 `linko-web`，再打开 `http://127.0.0.1:4173/`。用 `linko-dsh inbox` 可读取同一个本地收件箱。局域网发现和 OpenMLS 使用单独构建并在节点上配置的 Rust 辅助程序。 [节点指南](packages/node/README.zh.md) · [npm 发布流程](CONTRIBUTING.zh.md#npm-发布)
 
+## 安装 DSH 插件
+
+使用 DSH `0.2.2-rc.5` 或 `0.2.3-alpha.3`，以及上文列出的 Node.js 版本，将 Linko 安装到个人 DSH Web profile。
+
+```sh
+dsh plugin --profile web add dsh-linko@0.1.0-alpha.2
+dsh web
+```
+
+打开启动时打印的 **Linko inbox** 地址。DSH Agent 可以列出近期消息、查看单条消息和起草回复。人工审批和发送在 Web 收件箱完成。连接已有的配对节点见[插件指南](packages/node/README.zh.md#deepseek-harness-插件)。
+
 ## 设计方向
 
 第一版物理存储是一个 TypeScript 节点后的一个 SQLite 数据库。不可变事件内容是持久事实。投递尝试、已读、审批和通知是本地运行状态。[传输决策](docs/decisions/0010-wss-live-session-and-recovery.zh.md) 使用 WSS 实时投递、SQLite outbox 与 HTTPS 重试，并通过 REST 游标追赶本地状态。未来可以把声明物化为图视图。
@@ -52,7 +63,7 @@ linko-node
 
 ## DeepSeek Harness 适配
 
-Linko 计划作为 DeepSeek Harness 生态的社区插件和伴随协议。它吸收 Harness 的可组合插件理念，同时保持协议可以被其他 Agent 和客户端独立使用。
+Linko 以一个社区插件安装。其他 Agent 和客户端也可以独立使用伴随协议。
 
 ## 贡献
 

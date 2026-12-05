@@ -18,7 +18,9 @@ export interface LinkoEvent extends Record<string, unknown> {
 }
 
 /** A draft has no id until the node commits it as an immutable event. */
-export type LinkoDraft = Record<string, unknown>;
+export interface LinkoDraft extends Record<string, unknown> {
+  readonly cover: { readonly title: string } & Record<string, unknown>;
+}
 
 export interface ScopedAskAction {
   readonly actionId: string;
@@ -112,9 +114,9 @@ export interface DshBridgeHost {
 
 export interface BridgeTools {
   ask(input: AskInput): Promise<BridgeResult>;
-  inbox(input?: InboxInput): Promise<InboxResult>;
-  inspect(eventId: string): Promise<LinkoEvent>;
-  draft(input: DraftInput): Promise<DraftResult>;
+  inbox(input?: InboxInput, signal?: AbortSignal): Promise<InboxResult>;
+  inspect(eventId: string, signal?: AbortSignal): Promise<LinkoEvent>;
+  draft(input: DraftInput, signal?: AbortSignal): Promise<DraftResult>;
   approve(input: ApproveInput): Promise<ApprovalResult>;
   reply(input: ReplyInput): Promise<BridgeResult>;
 }

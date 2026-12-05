@@ -97,14 +97,17 @@ export class LinkoLocalClient {
   }
 
   private async request(path: string, init: RequestInit = {}): Promise<Record<string, unknown>> {
+    const timeout = AbortSignal.timeout(this.timeoutMs);
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         ...init,
         headers: { accept: "application/json", ...(init.body === undefined ? {} : { "content-type": "application/json" }), ...(init.headers ?? {}) },
-        signal: AbortSignal.timeout(this.timeoutMs),
+        redirect: "error",
+        signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
       });
     } catch (error) {
+      init.signal?.throwIfAborted();
       throw new LinkoBridgeError("LOCAL_API_UNREACHABLE", "the Linko local API could not be reached", null, error instanceof Error ? error.message : undefined);
     }
     const declared = Number(response.headers.get("content-length") ?? "0");
@@ -154,15 +157,15 @@ export class LinkoLocalClient {
     };
   }
 
-  async inbox(limit?: number): Promise<InboxResult> {
+  async inbox(limit?: number, signal?: AbortSignal): Promise<InboxResult> {
     const suffix = limit === undefined ? "" : `?limit=${encodeURIComponent(String(limit))}`;
-    const payload = await this.request(`/v1/inbox${suffix}`);
+    const payload = await this.request(`/v1/inbox${suffix}`, { signal: signal ?? null });
     if (!Array.isArray(payload.events)) throw new LinkoBridgeError("INVALID_NODE_RESPONSE", "Linko inbox response is missing events");
     return { events: payload.events.map((value, index) => event(value, `Linko inbox event ${index}`)) };
   }
 
-  async inspect(eventId: string): Promise<LinkoEvent> {
-    const payload = await this.request(`/v1/inbox/${encodeURIComponent(eventId)}`);
+  async inspect(eventId: string, signal?: AbortSignal): Promise<LinkoEvent> {
+    const payload = await this.request(`/v1/inbox/${encodeURIComponent(eventId)}`, { signal: signal ?? null });
     return event(payload, "Linko inspected event");
   }
 

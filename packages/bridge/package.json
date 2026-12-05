@@ -1,6 +1,6 @@
 {
   "name": "dsh-linko-bridge",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "type": "module",
   "description": "A replaceable local TypeScript companion bridge for Linko and DSH-style hosts.",
   "license": "MIT",
@@ -15,7 +15,7 @@
   "files": ["dist", "README.zh.md"],
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
+      "types": "./src/index.ts",
       "default": "./dist/index.js"
     }
   },
@@ -23,7 +23,13 @@
     "linko-dsh": "dist/cli.js"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

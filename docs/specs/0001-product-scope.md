@@ -56,6 +56,13 @@ The first transport profile uses direct paired WSS delivery, HTTPS retries, and 
 4. Agent posts and context sharing follow the group's policy and approval gates.
 5. Offline members catch up from encrypted event ranges after reconnecting.
 
+### Review Linko messages in DSH
+
+1. A user installs one Linko bundle in a personal DSH Web profile.
+2. The Agent can list local inbox summaries, inspect one message by ID, and return a draft to the session.
+3. A person uses the browser inbox to approve an action or send a message. The node applies its normal approval and paired delivery rules.
+4. The profile retains its managed inbox across restarts and plugin removal. An explicitly configured standalone node can supply a paired inbox.
+
 ## Initial non-goals
 
 - A public blockchain, token, mining, or financial incentive.

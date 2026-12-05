@@ -32,6 +32,8 @@ The alpha publishes four unscoped packages named `dsh-linko`, `dsh-linko-group`,
 
 Once the four packages exist, configure a Trusted Publisher for each with GitHub owner `GuoMonth`, repository `dsh-linko`, workflow `npm-release.yml`, environment `npm`, and permission to run `npm publish`. Remove the bootstrap secret so subsequent publishes use OIDC. [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
 
+After packing, run `node scripts/dsh-smoke.mjs 0.2.2-rc.5` to exercise the bundle in an isolated DSH Web profile. CI also verifies `0.2.3-alpha.3`. The release publishes Group, Bridge, and Web before the Node bundle. Select **Market** to move the `dsh-linko` npm `latest` tag after the registry smoke passes. That operation requires a short-lived npm write token for `dsh-linko` in `NPM_BOOTSTRAP_TOKEN`, or a maintainer can promote the verified version with `npm dist-tag add dsh-linko@<version> latest`. The catalog entry targets `packages/node`. [Market catalog contribution guide](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
+
 ## Rust toolchain
 
 Install Rust through rustup and use `rustup update stable` to update it. `rust-toolchain.toml` selects stable and includes Rustfmt and Clippy. Keep Cargo lockfiles checked in and use `--locked` for builds and tests. [Rustup toolchains](https://rust-lang.github.io/rustup/concepts/toolchains.html)

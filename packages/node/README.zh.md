@@ -4,6 +4,31 @@
 
 本包运行一个带 SQLite 持久化的 Linko 节点。本地 HTTP API 只监听回环地址。配对节点使用独立 TLS 监听器提供 WSS 投递和 HTTPS 重试，采用固定证书指纹和每个 Peer 的 Bearer 密钥。
 
+## DeepSeek Harness 插件
+
+将 `dsh-linko@0.1.0-alpha.2` 安装到个人 DSH Web profile。DSH 登记一个 Linko bundle，npm 解析收件箱、Bridge 和群成员包。插件在两个回环端口上启动本地节点和收件箱。打开启动时打印的 **Linko inbox** 地址，也可以通过 `linko_inbox` 获取该地址。DSH 重启后地址会变化。SQLite 数据保存在 profile 下的 `linko/node.sqlite`。
+
+| 工具 | 结果 |
+| --- | --- |
+| `linko_inbox` | 返回收件箱地址和最多 50 条消息摘要，默认 20 条 |
+| `linko_inspect` | 返回单条消息的标题、类型及最多 32,000 个 UTF-16 代码单元的内嵌正文 |
+| `linko_draft` | 为单条消息起草回复，并返回 DSH 会话供审阅 |
+
+在 Web 收件箱记录决策和发送消息。返回 DSH 的草稿尚未提交。工具结果可能随上下文发送给配置的模型服务商。选用允许访问这些收件箱数据的 profile 和模型服务商。
+
+需要配对投递时，先运行显式配置了 Peer 的独立节点，再将插件连接到其回环 API。在 DSH profile 的 `cordis.patch.yml` 加入下列配置：
+
+```yaml
+- id: linko
+  config:
+    apiBase: http://127.0.0.1:8787
+    webPort: 4173
+```
+
+在独立节点设置 `LINKO_ALLOWED_ORIGINS=http://127.0.0.1:4173`，然后重启 profile 以应用连接配置。插件启动收件箱，从独立节点读取数据。默认托管节点没有 Peer，也不启动发现。
+
+执行 `dsh plugin --profile web remove dsh-linko` 移除插件。DSH 在插件卸载时释放托管的监听端口，并保留 profile 下的收件箱数据库。
+
 ## 运行单个节点
 
 通过 `npm install -g dsh-linko@alpha` 安装已发布的 alpha 版，再运行 `linko-node`。若启用发现或 OpenMLS，从对应版本的源码构建 Rust 辅助程序，并显式配置可执行文件路径。

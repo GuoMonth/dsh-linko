@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const destination = resolve(process.argv[3] ?? join(root, "build/npm"));
 const registry = "https://registry.npmjs.org/";
-const packages = ["group", "node", "bridge", "web"].map((kind) => {
+const packages = ["group", "bridge", "web", "node"].map((kind) => {
   const directory = join(root, "packages", kind);
   const manifest = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
   const { name, version } = manifest;
@@ -22,7 +22,7 @@ const packages = ["group", "node", "bridge", "web"].map((kind) => {
 assert.equal(new Set(packages.map(({ version }) => version)).size, 1, "Package versions must match");
 
 function pack() {
-  for (const task of ["node:build", "bridge:build", "web:build"]) {
+  for (const task of ["node:build", "web:build"]) {
     execFileSync("pnpm", [task], { cwd: root, stdio: "inherit" });
   }
   mkdirSync(destination, { recursive: true });
@@ -74,7 +74,7 @@ async function smoke(fromRegistry) {
   try {
     writeFileSync(join(directory, "package.json"), JSON.stringify({ private: true }));
     const install = fromRegistry
-      ? packages.slice(1).map(({ name, version }) => name + "@" + version)
+      ? packages.filter(({ kind }) => kind !== "group").map(({ name, version }) => name + "@" + version)
       : packages.map(({ archive }) => archive);
     execFileSync("npm", ["install", "--registry", registry, "--engine-strict", "--ignore-scripts", "--no-audit",
       "--no-fund", "--no-package-lock", ...install], { cwd: directory, stdio: "inherit", timeout: 120_000 });
@@ -87,7 +87,13 @@ async function smoke(fromRegistry) {
         assert.equal(manifest.exports["."].types, "./dist/index.d.ts");
         accessSync(join(path, "dist/index.d.ts"));
       }
-      if (kind === "node") assert.equal(manifest.dependencies["dsh-linko-group"], packages[0].version);
+      if (kind === "node") {
+        for (const dependency of packages.filter((entry) => entry.kind !== "node")) {
+          assert.equal(manifest.dependencies[dependency.name], dependency.version);
+        }
+        accessSync(join(path, manifest.dsh.bundle.patch));
+        accessSync(join(path, manifest.main));
+      }
     }
     execFileSync(process.execPath, ["--input-type=module", "-e", `
       import assert from "node:assert/strict";
@@ -142,10 +148,19 @@ async function publish() {
   }
 }
 
+function promoteMarket() {
+  const plugin = packages.find(({ kind }) => kind === "node");
+  const auth = process.env.NODE_AUTH_TOKEN;
+  assert.ok(auth, "Promoting the Market tag requires an npm token with write access to dsh-linko");
+  execFileSync("npm", ["dist-tag", "add", `${plugin.name}@${plugin.version}`, "latest", "--registry", registry],
+    { cwd: root, stdio: "inherit", timeout: 120_000 });
+}
+
 switch (process.argv[2]) {
   case "pack": pack(); break;
   case "smoke": await smoke(false); break;
   case "smoke-registry": await smoke(true); break;
   case "publish": await publish(); break;
-  default: throw new Error("Expected pack, smoke, smoke-registry, or publish");
+  case "promote-market": promoteMarket(); break;
+  default: throw new Error("Expected pack, smoke, smoke-registry, publish, or promote-market");
 }
