@@ -14,7 +14,7 @@ export async function apply(ctx) {
   let definitions;
   do {
     try {
-      definitions = typeof ctx.tools.getAll === "function" ? ctx.tools.getAll() : ctx.tools.definitions();
+      definitions = ctx.tools.getAll();
       if (mode === "removed" || definitions.some(({ name }) => name === "linko_draft")) break;
     } catch (error) {
       if (error.name !== "ToolRegistryUnavailableError") throw error;

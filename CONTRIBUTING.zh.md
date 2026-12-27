@@ -14,7 +14,7 @@ Linko 处于早期的规格驱动阶段。设计评审本身就是贡献，不�
 
 ## TypeScript 与验证
 
-开发基线参照 [DeepSeek Harness v0.2.2-rc.5](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)，采用类型感知的 Oxlint、使用独立 Node 进程的 Vitest，以及共享的严格 TypeScript 配置。各包的配置分别按实际运行环境检查 Node ESM 和浏览器 DOM 类型。
+开发基线参照 [DeepSeek Harness v0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)，采用类型感知的 Oxlint、使用独立 Node 进程的 Vitest，以及共享的严格 TypeScript 配置。各包的配置分别按实际运行环境检查 Node ESM 和浏览器 DOM 类型。
 
 使用 pnpm 12 和 TypeScript 7。Linko 要求 Node.js 24.x 中的 24.22.3 及以上版本，或 Node.js 26.13.1 及以上版本。pnpm 在安装时检查此范围。CI 在这两个最低版本上分别运行完整检查。
 
@@ -32,7 +32,7 @@ alpha 发布四个无 scope 的包，分别是 `dsh-linko`、`dsh-linko-group`�
 
 四个包建好后，为每个包配置 Trusted Publisher，GitHub 所有者填 `GuoMonth`，仓库填 `dsh-linko`，工作流填 `npm-release.yml`，环境填 `npm`，并允许 `npm publish`。删除首发密钥，后续发布通过 OIDC 认证。 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
 
-打包后运行 `node scripts/dsh-smoke.mjs 0.2.2-rc.5`，用隔离的 DSH Web profile 验证 bundle。CI 也验证 `0.2.3-alpha.3`。发布顺序为 Group、Bridge、Web、Node bundle。选中 **Market** 后，工作流在通过 npm 安装验收后将 `dsh-linko` 的 npm `latest` 标签移到已验证版本。此操作需要在 `NPM_BOOTSTRAP_TOKEN` 中配置有权写入 `dsh-linko` 的短期 npm 令牌。维护者也可执行 `npm dist-tag add dsh-linko@<version> latest` 提升已验证版本。市场条目指向 `packages/node`。 [市场目录投稿指南](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
+打包后运行 `node scripts/dsh-smoke.mjs 0.4.0-rc.1`，用隔离的 DSH Web profile 验证 bundle。发布顺序为 Group、Bridge、Web、Node bundle。选中 **Market** 后，工作流在通过 npm 安装验收后将 `dsh-linko` 的 npm `latest` 标签移到已验证版本。此操作需要在 `NPM_BOOTSTRAP_TOKEN` 中配置有权写入 `dsh-linko` 的短期 npm 令牌。维护者也可执行 `npm dist-tag add dsh-linko@<version> latest` 提升已验证版本。市场条目指向 `packages/node`。 [市场目录投稿指南](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
 
 ## Rust 工具链
 

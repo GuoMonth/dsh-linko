@@ -126,7 +126,7 @@ Status: the local companion bridge and the native DSH Web bundle are implemented
 
 Exit evidence: `pnpm bridge:contract:smoke` runs an Agent request through Linko, queries the inbox, inspects it, creates a reply draft, records approval, commits a reply, and checks the CLI adapter. The bridge can be replaced by another client without changing the Linko wire contract.
 
-The native bundle starts the Web inbox and registers three read-and-draft tools. The installed tarball smoke runs the DSH tool pipeline on DSH `0.2.2-rc.5` with Node.js 24.22.3 and `0.2.3-alpha.3` with Node.js 26.13.1. It verifies one bundle registration, tool input and output, the inbox's approval HTTP contract, database recovery, and uninstall. The fixture runs without an external model provider. [Bundle decision](docs/decisions/0032-native-dsh-plugin.md)
+The native bundle starts the Web inbox and registers three read-and-draft tools. The installed tarball smoke runs the DSH tool pipeline on DSH `0.4.0-rc.1` with Node.js 24.22.3 and Node.js 26.13.1. It verifies one bundle registration, tool input and output, the inbox's approval HTTP contract, database recovery, and uninstall. The fixture runs without an external model provider. [Bundle decision](docs/decisions/0032-native-dsh-plugin.md)
 
 ## npm alpha distribution
 
