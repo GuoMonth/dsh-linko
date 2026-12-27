@@ -42,9 +42,9 @@ jobs:
       matrix:
         include:
           - node: '24.22.3'
-            dsh: '0.2.2-rc.5'
+            dsh: '0.4.0-rc.1'
           - node: '26.13.1'
-            dsh: '0.2.3-alpha.3'
+            dsh: '0.4.0-rc.1'
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -86,7 +86,7 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
       - run: node scripts/npm-release.mjs smoke-registry
-      - run: node scripts/dsh-smoke.mjs 0.2.2-rc.5 --registry
+      - run: node scripts/dsh-smoke.mjs 0.4.0-rc.1 --registry
       - if: inputs.market
         run: node scripts/npm-release.mjs promote-market
         env:

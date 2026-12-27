@@ -46,7 +46,7 @@ In a second terminal, run `linko-web` and open `http://127.0.0.1:4173/`. Use `li
 
 ## Install the DSH plugin
 
-Install Linko in a personal DSH Web profile with DSH `0.2.2-rc.5` or `0.2.3-alpha.3` and the Node.js versions above.
+Install Linko in a personal DSH Web profile with DSH `0.4.0-rc.1` and the Node.js versions above.
 
 ```sh
 dsh plugin --profile web add dsh-linko@0.1.0-alpha.2

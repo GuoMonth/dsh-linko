@@ -14,7 +14,7 @@ Linko is early and specification-driven. Design review is a contribution, not a 
 
 ## TypeScript and verification
 
-The development baseline follows [DeepSeek Harness v0.2.2-rc.5](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5). It uses type-aware Oxlint, Vitest with forked Node workers, and a strict shared TypeScript configuration. Package configs check Node ESM and browser DOM types against their respective runtimes.
+The development baseline follows [DeepSeek Harness v0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1). It uses type-aware Oxlint, Vitest with forked Node workers, and a strict shared TypeScript configuration. Package configs check Node ESM and browser DOM types against their respective runtimes.
 
 Use pnpm 12 and TypeScript 7. Linko requires Node.js 24.22.3 or later within the 24.x series, or Node.js 26.13.1 or later. pnpm checks this range during installation. CI runs the full suite on both minimum versions.
 
@@ -32,7 +32,7 @@ The alpha publishes four unscoped packages named `dsh-linko`, `dsh-linko-group`,
 
 Once the four packages exist, configure a Trusted Publisher for each with GitHub owner `GuoMonth`, repository `dsh-linko`, workflow `npm-release.yml`, environment `npm`, and permission to run `npm publish`. Remove the bootstrap secret so subsequent publishes use OIDC. [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
 
-After packing, run `node scripts/dsh-smoke.mjs 0.2.2-rc.5` to exercise the bundle in an isolated DSH Web profile. CI also verifies `0.2.3-alpha.3`. The release publishes Group, Bridge, and Web before the Node bundle. Select **Market** to move the `dsh-linko` npm `latest` tag after the registry smoke passes. That operation requires a short-lived npm write token for `dsh-linko` in `NPM_BOOTSTRAP_TOKEN`, or a maintainer can promote the verified version with `npm dist-tag add dsh-linko@<version> latest`. The catalog entry targets `packages/node`. [Market catalog contribution guide](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
+After packing, run `node scripts/dsh-smoke.mjs 0.4.0-rc.1` to exercise the bundle in an isolated DSH Web profile. The release publishes Group, Bridge, and Web before the Node bundle. Select **Market** to move the `dsh-linko` npm `latest` tag after the registry smoke passes. That operation requires a short-lived npm write token for `dsh-linko` in `NPM_BOOTSTRAP_TOKEN`, or a maintainer can promote the verified version with `npm dist-tag add dsh-linko@<version> latest`. The catalog entry targets `packages/node`. [Market catalog contribution guide](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
 
 ## Rust toolchain
 

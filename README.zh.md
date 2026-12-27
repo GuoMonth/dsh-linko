@@ -46,7 +46,7 @@ linko-node
 
 ## 安装 DSH 插件
 
-使用 DSH `0.2.2-rc.5` 或 `0.2.3-alpha.3`，以及上文列出的 Node.js 版本，将 Linko 安装到个人 DSH Web profile。
+使用 DSH `0.4.0-rc.1` 以及上文列出的 Node.js 版本，将 Linko 安装到个人 DSH Web profile。
 
 ```sh
 dsh plugin --profile web add dsh-linko@0.1.0-alpha.2

@@ -126,7 +126,7 @@ IPv4 发现原型已通过本地组播、配置式 DNS-SD 和有界 Peer 交换�
 
 退出证据：`pnpm bridge:contract:smoke` 将 Agent 请求送入 Linko，查询收件箱、查看详情、生成回复草稿、记录批准、提交回复并检查 CLI 适配器。替换为其他 Client 时无需修改 Linko 线协议。
 
-原生 bundle 启动 Web 收件箱并注册三个查看和起草工具。归档安装验收在 DSH `0.2.2-rc.5` 与 Node.js 24.22.3、DSH `0.2.3-alpha.3` 与 Node.js 26.13.1 两组环境运行真实 DSH 工具流水线，验证单 bundle 登记、工具输入输出、收件箱 HTTP 审批契约、数据库恢复及卸载。该用例无需外部模型服务。 [Bundle 决策](docs/decisions/0032-native-dsh-plugin.zh.md)
+原生 bundle 启动 Web 收件箱并注册三个查看和起草工具。归档安装验收在 DSH `0.4.0-rc.1` 与 Node.js 24.22.3、Node.js 26.13.1 两组环境运行真实 DSH 工具流水线，验证单 bundle 登记、工具输入输出、收件箱 HTTP 审批契约、数据库恢复及卸载。该用例无需外部模型服务。 [Bundle 决策](docs/decisions/0032-native-dsh-plugin.zh.md)
 
 ## npm alpha 分发
 
