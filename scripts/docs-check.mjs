@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
-const root = new URL('..', import.meta.url).pathname;
+const root = new URL('..', import.meta.url).pathname
 const paired = [
   'README.md',
   'ROADMAP.md',
@@ -55,39 +55,39 @@ const paired = [
   'docs/decisions/0029-mls-ciphertext-mailbox.md',
   'docs/decisions/0030-bounded-mls-control-history.md',
   'docs/decisions/0031-stale-mls-state-recovery.md',
-  'experiments/mls-offline/README.md'
-];
+  'experiments/mls-offline/README.md',
+]
 
-const missing = [];
-const invalid = [];
+const missing = []
+const invalid = []
 for (const english of paired) {
-  const chinese = english.replace(/\.md$/, '.zh.md');
+  const chinese = english.replace(/\.md$/, '.zh.md')
   try {
     const [englishText, chineseText] = await Promise.all([
       readFile(join(root, english), 'utf8'),
-      readFile(join(root, chinese), 'utf8')
-    ]);
+      readFile(join(root, chinese), 'utf8'),
+    ])
     if (chineseText.trim().length < 80) {
-      invalid.push(`${chinese} is empty or too short`);
+      invalid.push(`${chinese} is empty or too short`)
     }
-    const englishHeadings = englishText.match(/^#{1,6} /gm) ?? [];
-    const chineseHeadings = chineseText.match(/^#{1,6} /gm) ?? [];
+    const englishHeadings = englishText.match(/^#{1,6} /gm) ?? []
+    const chineseHeadings = chineseText.match(/^#{1,6} /gm) ?? []
     if (englishHeadings.length !== chineseHeadings.length) {
-      invalid.push(`${english} and ${chinese} have different heading counts`);
+      invalid.push(`${english} and ${chinese} have different heading counts`)
     }
   } catch {
-    missing.push(chinese);
+    missing.push(chinese)
   }
 }
 
 if (missing.length > 0) {
-  console.error('Missing paired documents:\n' + missing.map((file) => '- ' + file).join('\n'));
-  process.exitCode = 1;
+  console.error('Missing paired documents:\n' + missing.map(file => '- ' + file).join('\n'))
+  process.exitCode = 1
 }
 if (invalid.length > 0) {
-  console.error('Invalid paired documents:\n' + invalid.map((file) => '- ' + file).join('\n'));
-  process.exitCode = 1;
+  console.error('Invalid paired documents:\n' + invalid.map(file => '- ' + file).join('\n'))
+  process.exitCode = 1
 }
 if (missing.length === 0 && invalid.length === 0) {
-  console.log('Checked ' + paired.length + ' bilingual document pairs with content and heading parity.');
+  console.log('Checked ' + paired.length + ' bilingual document pairs with content and heading parity.')
 }

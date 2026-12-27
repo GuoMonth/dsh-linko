@@ -6,7 +6,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/GuoMonth/dsh-linko.git",
+    "url": "git+https://github.com/GuoMonth/dsh-linko.git",
     "directory": "packages/node"
   },
   "engines": {
@@ -15,9 +15,15 @@
   },
   "main": "./dist/dsh-plugin.js",
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" }
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
   },
-  "files": ["dist", "cordis.patch.yml", "README.zh.md"],
+  "files": [
+    "dist",
+    "cordis.patch.yml",
+    "README.zh.md"
+  ],
   "bin": {
     "linko-node": "dist/cli.js"
   },
@@ -38,11 +44,21 @@
     "@deepseek-ai/dsh-tools": "0.4.0-rc.1"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-tools": { "optional": true }
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.3.0",
     "@deepseek-ai/dsh-app-boot": "0.4.0-rc.1",
     "@deepseek-ai/dsh-tools": "0.4.0-rc.1"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/dsh-plugin.d.ts",
+      "default": "./dist/dsh-plugin.js"
+    },
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
   }
 }

@@ -25,29 +25,29 @@
  * Vocabularies (spec 0002 authorship, spec 0005 state dimensions)
  * ------------------------------------------------------------------ */
 
-export const ACTOR_KINDS = ['human', 'agent-delegated', 'agent-autonomous', 'system'] as const;
-export type ActorKind = (typeof ACTOR_KINDS)[number];
+export const ACTOR_KINDS = ['human', 'agent-delegated', 'agent-autonomous', 'system'] as const
+export type ActorKind = (typeof ACTOR_KINDS)[number]
 
-export const INTENTS = ['inform', 'suggest', 'request', 'delegate', 'command'] as const;
-export type Intent = (typeof INTENTS)[number];
+export const INTENTS = ['inform', 'suggest', 'request', 'delegate', 'command'] as const
+export type Intent = (typeof INTENTS)[number]
 
-export const RISKS = ['low', 'medium', 'high'] as const;
-export type Risk = (typeof RISKS)[number];
+export const RISKS = ['low', 'medium', 'high'] as const
+export type Risk = (typeof RISKS)[number]
 
-export const OUTBOUND_STATES = ['queued', 'sending', 'confirmed', 'retry_wait', 'rejected', 'abandoned'] as const;
-export type OutboundState = (typeof OUTBOUND_STATES)[number];
+export const OUTBOUND_STATES = ['queued', 'sending', 'confirmed', 'retry_wait', 'rejected', 'abandoned'] as const
+export type OutboundState = (typeof OUTBOUND_STATES)[number]
 
-export const STORAGE_STATES = ['unknown', 'accepted', 'dependency_pending', 'usable'] as const;
-export type StorageState = (typeof STORAGE_STATES)[number];
+export const STORAGE_STATES = ['unknown', 'accepted', 'dependency_pending', 'usable'] as const
+export type StorageState = (typeof STORAGE_STATES)[number]
 
-export const INBOX_STATES = ['absent', 'delivered'] as const;
-export type InboxState = (typeof INBOX_STATES)[number];
+export const INBOX_STATES = ['absent', 'delivered'] as const
+export type InboxState = (typeof INBOX_STATES)[number]
 
-export const PRESENTATION_STATES = ['unseen', 'presented', 'read'] as const;
-export type PresentationState = (typeof PRESENTATION_STATES)[number];
+export const PRESENTATION_STATES = ['unseen', 'presented', 'read'] as const
+export type PresentationState = (typeof PRESENTATION_STATES)[number]
 
-export const ACK_STATES = ['absent', 'acknowledged'] as const;
-export type AckState = (typeof ACK_STATES)[number];
+export const ACK_STATES = ['absent', 'acknowledged'] as const
+export type AckState = (typeof ACK_STATES)[number]
 
 /** The node's action vocabulary, including `expired` (spec 0005 policy terminal). */
 export const ACTION_STATES = [
@@ -60,98 +60,98 @@ export const ACTION_STATES = [
   'uncertain',
   'rejected',
   'expired',
-] as const;
-export type ActionState = (typeof ACTION_STATES)[number];
+] as const
+export type ActionState = (typeof ACTION_STATES)[number]
 
-export const DELEGATION_STATES = ['granted', 'active', 'expired', 'revoked'] as const;
-export type DelegationState = (typeof DELEGATION_STATES)[number];
+export const DELEGATION_STATES = ['granted', 'active', 'expired', 'revoked'] as const
+export type DelegationState = (typeof DELEGATION_STATES)[number]
 
 /* ------------------------------------------------------------------ *
  * Shapes
  * ------------------------------------------------------------------ */
 
 export interface Actor {
-  readonly kind: ActorKind;
-  readonly id: string;
-  readonly composerId: string | null;
-  readonly delegatorId: string | null;
+  readonly kind: ActorKind
+  readonly id: string
+  readonly composerId: string | null
+  readonly delegatorId: string | null
 }
 
 export interface Cover {
-  readonly title: string;
-  readonly preview: string;
-  readonly status: string;
+  readonly title: string
+  readonly preview: string
+  readonly status: string
 }
 
 export interface Semantic {
-  readonly intent: Intent;
-  readonly contextRefs: readonly string[];
-  readonly availableActions: readonly string[];
+  readonly intent: Intent
+  readonly contextRefs: readonly string[]
+  readonly availableActions: readonly string[]
 }
 
 export interface ScopedAction {
-  readonly actionId: string;
-  readonly capability: 'peer.send' | 'context.share' | 'agent.delegate';
-  readonly peerIds: readonly string[];
-  readonly bytes: number;
+  readonly actionId: string
+  readonly capability: 'peer.send' | 'context.share' | 'agent.delegate'
+  readonly peerIds: readonly string[]
+  readonly bytes: number
 }
 
 export interface Policy {
-  readonly risk: Risk | 'unknown';
-  readonly requiresApproval: boolean;
-  readonly expiresAt: number | null;
-  readonly hopLimit: number | null;
-  readonly fanoutLimit: number | null;
-  readonly byteLimit: number | null;
-  readonly action: ScopedAction | null;
-  readonly audience: string | null;
-  readonly authority: string;
-  readonly version: string | null;
+  readonly risk: Risk | 'unknown'
+  readonly requiresApproval: boolean
+  readonly expiresAt: number | null
+  readonly hopLimit: number | null
+  readonly fanoutLimit: number | null
+  readonly byteLimit: number | null
+  readonly action: ScopedAction | null
+  readonly audience: string | null
+  readonly authority: string
+  readonly version: string | null
 }
 
 export interface ActionDecisionFact {
-  readonly actionId: string;
-  readonly status: 'approved' | 'rejected';
-  readonly at: number;
+  readonly actionId: string
+  readonly status: 'approved' | 'rejected'
+  readonly at: number
 }
 
 export interface DeviceFacts {
-  readonly deviceId: string;
-  readonly label: string;
-  readonly presentation: PresentationState;
+  readonly deviceId: string
+  readonly label: string
+  readonly presentation: PresentationState
 }
 
 /** Observations recorded against an envelope, each independent of the others. */
 export interface EnvelopeFacts {
-  readonly outbound: OutboundState;
-  readonly storage: StorageState;
-  readonly inbox: InboxState;
-  readonly acknowledgement: AckState;
-  readonly action: ActionState;
-  readonly decisionActionId: string | null;
-  readonly actionDecisions: readonly ActionDecisionFact[];
-  readonly delegation: DelegationState | null;
-  readonly devices: readonly DeviceFacts[];
+  readonly outbound: OutboundState
+  readonly storage: StorageState
+  readonly inbox: InboxState
+  readonly acknowledgement: AckState
+  readonly action: ActionState
+  readonly decisionActionId: string | null
+  readonly actionDecisions: readonly ActionDecisionFact[]
+  readonly delegation: DelegationState | null
+  readonly devices: readonly DeviceFacts[]
 }
 
 export interface Envelope {
   /** The node-derived event id (`sha256:…`). */
-  readonly id: string;
+  readonly id: string
   /** Set by the receiving node; presence is provenance, not authorship proof. */
-  readonly originPeerId: string | null;
-  readonly kind: string;
-  readonly cover: Cover;
-  readonly actor: Actor;
-  readonly semantic: Semantic;
-  readonly policy: Policy;
-  readonly protection: 'mls' | null;
-  readonly inlineBody: string | null;
+  readonly originPeerId: string | null
+  readonly kind: string
+  readonly cover: Cover
+  readonly actor: Actor
+  readonly semantic: Semantic
+  readonly policy: Policy
+  readonly protection: 'mls' | null
+  readonly inlineBody: string | null
   /** Causal references. A reply names its parent here. */
-  readonly parents: readonly string[];
-  readonly bodyObjectId: string | null;
-  readonly surfaceRef: { readonly surfaceId: string; readonly version: number } | null;
-  readonly facts: EnvelopeFacts;
-  readonly receivedAt: number;
+  readonly parents: readonly string[]
+  readonly bodyObjectId: string | null
+  readonly surfaceRef: { readonly surfaceId: string; readonly version: number } | null
+  readonly facts: EnvelopeFacts
+  readonly receivedAt: number
 }
 
 /* ------------------------------------------------------------------ *
@@ -170,10 +170,10 @@ const MAX = {
   actions: 16,
   kind: 80,
   peers: 200,
-} as const;
+} as const
 
-const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
-const BIDI_OVERRIDES = /[‪-‮⁦-⁩‎‏]/g;
+const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g
+const BIDI_OVERRIDES = /[‪-‮⁦-⁩‎‏]/g
 
 /**
  * Remove characters that could reorder or corrupt rendered text. This is not an
@@ -181,113 +181,113 @@ const BIDI_OVERRIDES = /[‪-‮⁦-⁩‎‏]/g;
  * the plain-text rendering path.
  */
 export function sanitizeText(value: string): string {
-  return value.replace(CONTROL_CHARS, ' ').replace(BIDI_OVERRIDES, '');
+  return value.replace(CONTROL_CHARS, ' ').replace(BIDI_OVERRIDES, '')
 }
 
 function asText(value: unknown, maxLength: number): string | null {
-  if (typeof value !== 'string') return null;
-  const cleaned = sanitizeText(value).trim();
-  if (cleaned.length === 0 || cleaned.length > maxLength) return null;
-  return cleaned;
+  if (typeof value !== 'string') return null
+  const cleaned = sanitizeText(value).trim()
+  if (cleaned.length === 0 || cleaned.length > maxLength) return null
+  return cleaned
 }
 
 function asLongText(value: unknown, maxLength: number): string | null {
-  if (typeof value !== 'string') return null;
-  const cleaned = sanitizeText(value).trim();
-  if (cleaned.length === 0) return null;
-  return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 1)}…` : cleaned;
+  if (typeof value !== 'string') return null
+  const cleaned = sanitizeText(value).trim()
+  if (cleaned.length === 0) return null
+  return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 1)}…` : cleaned
 }
 
 function asEnum<T extends string>(value: unknown, allowed: readonly T[]): T | null {
-  return typeof value === 'string' && (allowed as readonly string[]).includes(value) ? (value as T) : null;
+  return typeof value === 'string' && (allowed as readonly string[]).includes(value) ? (value as T) : null
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
-    : null;
+    : null
 }
 
 function asRefs(value: unknown, max: number = MAX.refs): string[] {
-  if (!Array.isArray(value)) return [];
-  const refs: string[] = [];
+  if (!Array.isArray(value)) return []
+  const refs: string[] = []
   for (const entry of value.slice(0, max)) {
-    const ref = asText(entry, MAX.ref);
-    if (ref !== null) refs.push(ref);
+    const ref = asText(entry, MAX.ref)
+    if (ref !== null) refs.push(ref)
   }
-  return refs;
+  return refs
 }
 
 function asDevices(value: unknown): DeviceFacts[] {
-  if (!Array.isArray(value)) return [];
-  const devices: DeviceFacts[] = [];
+  if (!Array.isArray(value)) return []
+  const devices: DeviceFacts[] = []
   for (const entry of value.slice(0, MAX.devices)) {
-    const record = asRecord(entry);
-    if (record === null) continue;
-    const deviceId = asText(record['deviceId'], MAX.id);
-    const presentation = asEnum(record['presentation'], PRESENTATION_STATES);
-    if (deviceId === null || presentation === null) continue;
-    devices.push({ deviceId, label: asText(record['label'], MAX.status) ?? deviceId, presentation });
+    const record = asRecord(entry)
+    if (record === null) continue
+    const deviceId = asText(record['deviceId'], MAX.id)
+    const presentation = asEnum(record['presentation'], PRESENTATION_STATES)
+    if (deviceId === null || presentation === null) continue
+    devices.push({ deviceId, label: asText(record['label'], MAX.status) ?? deviceId, presentation })
   }
-  return devices;
+  return devices
 }
 
 function asTimestamp(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 8_640_000_000_000_000) return value;
+  if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 8_640_000_000_000_000) return value
   if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) return parsed;
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
   }
-  return null;
+  return null
 }
 
 function asBoundedInt(value: unknown): number | null {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? value : null;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? value : null
 }
 
 function asCount(value: unknown): number | null {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
 }
 
 function declaredIdentity(value: unknown): string | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value === 'string') return asLongText(value, 400);
-  try { return asLongText(JSON.stringify(value), 400); }
-  catch { return null; }
+  if (value === undefined || value === null) return null
+  if (typeof value === 'string') return asLongText(value, 400)
+  try { return asLongText(JSON.stringify(value), 400) }
+  catch { return null }
 }
 
 function exactIdentifier(value: unknown): string | null {
-  return typeof value === 'string' && asText(value, 256) === value ? value : null;
+  return typeof value === 'string' && asText(value, 256) === value ? value : null
 }
 
 function identifiers(value: unknown, max: number): string[] {
-  if (!Array.isArray(value)) return [];
+  if (!Array.isArray(value)) return []
   return value.slice(0, max).flatMap((entry: unknown) => {
-    const identifier = exactIdentifier(entry);
-    return identifier === null ? [] : [identifier];
-  });
+    const identifier = exactIdentifier(entry)
+    return identifier === null ? [] : [identifier]
+  })
 }
 
 function asScopedAction(value: unknown): ScopedAction | null {
-  const action = asRecord(value);
-  const actionId = exactIdentifier(action?.actionId);
-  const capability = asEnum(action?.capability, ['peer.send', 'context.share', 'agent.delegate'] as const);
-  const bytes = asCount(action?.bytes);
-  const peers = identifiers(action?.peerIds, 8);
+  const action = asRecord(value)
+  const actionId = exactIdentifier(action?.actionId)
+  const capability = asEnum(action?.capability, ['peer.send', 'context.share', 'agent.delegate'] as const)
+  const bytes = asCount(action?.bytes)
+  const peers = identifiers(action?.peerIds, 8)
   if (!actionId || capability === null || bytes === null || !Array.isArray(action?.peerIds)
-    || peers.length === 0 || peers.length !== action.peerIds.length) return null;
-  return { actionId, capability, peerIds: peers, bytes };
+    || peers.length === 0 || peers.length !== action.peerIds.length) return null
+  return { actionId, capability, peerIds: peers, bytes }
 }
 
 function asActionDecisions(value: unknown): ActionDecisionFact[] {
-  if (!Array.isArray(value)) return [];
+  if (!Array.isArray(value)) return []
   return value.slice(0, 6).flatMap((entry: unknown) => {
-    const fact = asRecord(entry);
-    const actionId = exactIdentifier(fact?.actionId);
-    const status = asEnum(fact?.status, ['approved', 'rejected'] as const);
-    const at = asTimestamp(fact?.at);
-    return actionId && status && at !== null ? [{ actionId, status, at }] : [];
-  });
+    const fact = asRecord(entry)
+    const actionId = exactIdentifier(fact?.actionId)
+    const status = asEnum(fact?.status, ['approved', 'rejected'] as const)
+    const at = asTimestamp(fact?.at)
+    return actionId && status && at !== null ? [{ actionId, status, at }] : []
+  })
 }
 
 /**
@@ -301,38 +301,38 @@ function asActionDecisions(value: unknown): ActionDecisionFact[] {
  * node itself).
  */
 export function parseEnvelope(value: unknown): Envelope | null {
-  const record = asRecord(value);
-  if (record === null) return null;
+  const record = asRecord(value)
+  if (record === null) return null
 
-  const id = asText(record['id'], MAX.id);
-  const coverRecord = asRecord(record['cover']);
-  if (id === null || coverRecord === null) return null;
+  const id = asText(record['id'], MAX.id)
+  const coverRecord = asRecord(record['cover'])
+  if (id === null || coverRecord === null) return null
 
-  const title = asText(coverRecord['title'], MAX.title);
-  if (title === null) return null;
+  const title = asText(coverRecord['title'], MAX.title)
+  if (title === null) return null
 
-  const actorRecord = asRecord(coverRecord['actor']) ?? asRecord(record['actor']);
-  const kind = asEnum(actorRecord?.['kind'], ACTOR_KINDS);
-  if (kind === null) return null;
-  const actorId = asText(actorRecord?.['id'], MAX.id);
-  if (actorId === null) return null;
+  const actorRecord = asRecord(coverRecord['actor']) ?? asRecord(record['actor'])
+  const kind = asEnum(actorRecord?.['kind'], ACTOR_KINDS)
+  if (kind === null) return null
+  const actorId = asText(actorRecord?.['id'], MAX.id)
+  if (actorId === null) return null
 
-  const semanticRecord = asRecord(record['semantic']) ?? {};
-  const policyRecord = asRecord(record['policy']) ?? {};
-  const factsRecord = asRecord(record['facts']) ?? {};
-  const sealRecord = asRecord(record['seal']);
-  const availableActions = identifiers(semanticRecord['availableActions'], MAX.actions);
-  const scopedAction = asScopedAction(policyRecord['action']);
+  const semanticRecord = asRecord(record['semantic']) ?? {}
+  const policyRecord = asRecord(record['policy']) ?? {}
+  const factsRecord = asRecord(record['facts']) ?? {}
+  const sealRecord = asRecord(record['seal'])
+  const availableActions = identifiers(semanticRecord['availableActions'], MAX.actions)
+  const scopedAction = asScopedAction(policyRecord['action'])
   const defaultActionId = policyRecord['action'] === undefined
     ? availableActions.includes('approve') ? 'approve' : availableActions.includes('primary') ? 'primary'
       : availableActions.length === 1 ? availableActions[0] ?? null : null
-    : scopedAction?.actionId ?? null;
+    : scopedAction?.actionId ?? null
   const decisionActionId = factsRecord['decisionActionId'] === undefined
     ? defaultActionId
-    : exactIdentifier(factsRecord['decisionActionId']);
-  const bodyRef = asRecord(record['bodyRef']);
-  const surfaceRecord = asRecord(record['surfaceRef']);
-  const protection = asRecord(record['body'])?.['format'] === 'mls-experiment-v1' ? 'mls' : null;
+    : exactIdentifier(factsRecord['decisionActionId'])
+  const bodyRef = asRecord(record['bodyRef'])
+  const surfaceRecord = asRecord(record['surfaceRef'])
+  const protection = asRecord(record['body'])?.['format'] === 'mls-experiment-v1' ? 'mls' : null
 
   return {
     id,
@@ -371,9 +371,9 @@ export function parseEnvelope(value: unknown): Envelope | null {
     parents: asRefs(record['parents'], 8),
     bodyObjectId: protection === null ? asText(bodyRef?.['objectId'], MAX.ref) : null,
     surfaceRef: (() => {
-      const surfaceId = asText(surfaceRecord?.['surfaceId'], MAX.ref);
-      if (protection !== null || surfaceId === null) return null;
-      return { surfaceId, version: asBoundedInt(surfaceRecord?.['version']) ?? 0 };
+      const surfaceId = asText(surfaceRecord?.['surfaceId'], MAX.ref)
+      if (protection !== null || surfaceId === null) return null
+      return { surfaceId, version: asBoundedInt(surfaceRecord?.['version']) ?? 0 }
     })(),
     facts: {
       outbound: asEnum(factsRecord['outbound'], OUTBOUND_STATES) ?? 'queued',
@@ -387,7 +387,7 @@ export function parseEnvelope(value: unknown): Envelope | null {
       devices: asDevices(factsRecord['devices']),
     },
     receivedAt: asTimestamp(record['receivedAt']) ?? 0,
-  };
+  }
 }
 
 /** Accept the batch shapes a node may return without trusting any of it. */
@@ -395,22 +395,22 @@ export function parseEnvelopeBatch(value: unknown): { envelopes: Envelope[]; ski
   const raw: unknown[] = Array.isArray(value)
     ? value
     : (() => {
-        const record = asRecord(value);
-        if (record === null) return [];
-        for (const key of ['envelopes', 'items', 'events'] as const) {
-          if (Array.isArray(record[key])) return record[key] as unknown[];
-        }
-        return [];
-      })();
+      const record = asRecord(value)
+      if (record === null) return []
+      for (const key of ['envelopes', 'items', 'events'] as const) {
+        if (Array.isArray(record[key])) return record[key] as unknown[]
+      }
+      return []
+    })()
 
-  const envelopes: Envelope[] = [];
-  let skipped = 0;
+  const envelopes: Envelope[] = []
+  let skipped = 0
   for (const entry of raw.slice(0, 500)) {
-    const parsed = parseEnvelope(entry);
-    if (parsed === null) skipped += 1;
-    else envelopes.push(parsed);
+    const parsed = parseEnvelope(entry)
+    if (parsed === null) skipped += 1
+    else envelopes.push(parsed)
   }
-  return { envelopes, skipped };
+  return { envelopes, skipped }
 }
 
 /**
@@ -422,10 +422,10 @@ export function parseEnvelopeBatch(value: unknown): { envelopes: Envelope[]; ski
  * of deciding facts it does not own.
  */
 export function mergeEnvelopes(existing: readonly Envelope[], incoming: readonly Envelope[]): Envelope[] {
-  const byId = new Map<string, Envelope>();
-  for (const envelope of existing) byId.set(envelope.id, envelope);
-  for (const envelope of incoming) byId.set(envelope.id, envelope);
-  return [...byId.values()];
+  const byId = new Map<string, Envelope>()
+  for (const envelope of existing) byId.set(envelope.id, envelope)
+  for (const envelope of incoming) byId.set(envelope.id, envelope)
+  return [...byId.values()]
 }
 
 /**
@@ -438,9 +438,9 @@ export function newEnvelopeCandidates(
   incoming: readonly Envelope[],
   initialSyncComplete: boolean,
 ): Envelope[] {
-  if (!initialSyncComplete) return [];
-  const known = new Set(existing.map((envelope) => envelope.id));
-  return incoming.filter((envelope) => !known.has(envelope.id));
+  if (!initialSyncComplete) return []
+  const known = new Set(existing.map(envelope => envelope.id))
+  return incoming.filter(envelope => !known.has(envelope.id))
 }
 
 /* ------------------------------------------------------------------ *
@@ -448,9 +448,9 @@ export function newEnvelopeCandidates(
  * ------------------------------------------------------------------ */
 
 export interface Peer {
-  readonly peerId: string;
-  readonly label: string;
-  readonly status: string | null;
+  readonly peerId: string
+  readonly label: string
+  readonly status: string | null
 }
 
 /** Parse `GET /v1/peers`. Accepts `{peers:[…]}` or a bare array. */
@@ -458,26 +458,26 @@ export function parsePeers(value: unknown): Peer[] {
   const raw: unknown[] = Array.isArray(value)
     ? value
     : (() => {
-        const record = asRecord(value);
-        if (record === null) return [];
-        return Array.isArray(record['peers']) ? (record['peers'] as unknown[]) : [];
-      })();
+      const record = asRecord(value)
+      if (record === null) return []
+      return Array.isArray(record['peers']) ? (record['peers'] as unknown[]) : []
+    })()
 
-  const peers: Peer[] = [];
-  const seen = new Set<string>();
+  const peers: Peer[] = []
+  const seen = new Set<string>()
   for (const entry of raw.slice(0, MAX.peers)) {
-    const record = asRecord(entry);
-    if (record === null) continue;
-    const peerId = asText(record['peerId'], MAX.id) ?? asText(record['id'], MAX.id);
-    if (peerId === null || seen.has(peerId)) continue;
-    seen.add(peerId);
+    const record = asRecord(entry)
+    if (record === null) continue
+    const peerId = asText(record['peerId'], MAX.id) ?? asText(record['id'], MAX.id)
+    if (peerId === null || seen.has(peerId)) continue
+    seen.add(peerId)
     peers.push({
       peerId,
       label: asText(record['label'], MAX.status) ?? asText(record['name'], MAX.status) ?? peerId,
       status: asText(record['status'], MAX.status),
-    });
+    })
   }
-  return peers;
+  return peers
 }
 
 /* ------------------------------------------------------------------ *
@@ -493,43 +493,43 @@ export function parsePeers(value: unknown): Peer[] {
  * not invent one, because the node rejects an id that does not match its hash.
  */
 export interface OutboundCommand {
-  readonly commandId: string;
-  readonly clientId: string;
-  readonly peerId: string;
-  readonly envelope: Record<string, unknown>;
-  readonly createdAt: number;
-  readonly parentEventId: string | null;
+  readonly commandId: string
+  readonly clientId: string
+  readonly peerId: string
+  readonly envelope: Record<string, unknown>
+  readonly createdAt: number
+  readonly parentEventId: string | null
   /** Local preview copy, so the outbox can be read without re-parsing the payload. */
-  readonly title: string;
+  readonly title: string
 }
 
-export type SendStatus = 'queued' | 'sending' | 'sent' | 'failed';
+export type SendStatus = 'queued' | 'sending' | 'sent' | 'failed'
 
 export interface SendRecord extends OutboundCommand {
-  readonly status: SendStatus;
-  readonly eventId: string | null;
+  readonly status: SendStatus
+  readonly eventId: string | null
   /** The node's delivery state verbatim, never inferred by this client. */
-  readonly nodeDelivery: string | null;
-  readonly error: string | null;
-  readonly updatedAt: number;
+  readonly nodeDelivery: string | null
+  readonly error: string | null
+  readonly updatedAt: number
 }
 
 export interface ComposeDraft {
-  readonly peerId: string;
-  readonly title: string;
-  readonly preview: string;
-  readonly body: string;
-  readonly intent: Intent;
-  readonly risk: Risk;
-  readonly requiresApproval: boolean;
+  readonly peerId: string
+  readonly title: string
+  readonly preview: string
+  readonly body: string
+  readonly intent: Intent
+  readonly risk: Risk
+  readonly requiresApproval: boolean
 }
 
 export interface ReplyTarget {
-  readonly eventId: string;
-  readonly title: string;
+  readonly eventId: string
+  readonly title: string
 }
 
-export const HUMAN_KIND = 'message.human';
+export const HUMAN_KIND = 'message.human'
 
 /**
  * Build the envelope a person is sending.
@@ -565,33 +565,33 @@ export function buildHumanEnvelope(
       fanoutLimit: 1,
     },
     createdAt: new Date(options.now).toISOString(),
-  };
-  if (draft.body.trim() !== '') envelope['inlineBody'] = draft.body;
-  if (options.replyTo !== null) {
-    envelope['parents'] = [options.replyTo.eventId];
-    envelope['quote'] = { eventId: options.replyTo.eventId, title: options.replyTo.title };
   }
-  return envelope;
+  if (draft.body.trim() !== '') envelope['inlineBody'] = draft.body
+  if (options.replyTo !== null) {
+    envelope['parents'] = [options.replyTo.eventId]
+    envelope['quote'] = { eventId: options.replyTo.eventId, title: options.replyTo.title }
+  }
+  return envelope
 }
 
 export function isDraftSendable(draft: ComposeDraft): boolean {
-  return draft.peerId.trim() !== '' && draft.title.trim() !== '' && draftApprovalIssue(draft) === null;
+  return draft.peerId.trim() !== '' && draft.title.trim() !== '' && draftApprovalIssue(draft) === null
 }
 
 export function draftApprovalIssue(draft: ComposeDraft): string | null {
-  if (!draft.requiresApproval) return null;
+  if (!draft.requiresApproval) return null
   if (draft.risk === 'high' || draft.intent === 'command' || draft.intent === 'delegate') {
-    return '高风险、命令和委派需要包含能力与预算的动作方案。';
+    return '高风险、命令和委派需要包含能力与预算的动作方案。'
   }
-  return draft.intent === 'request' ? null : '需要接收方批准时，请将意图设为请求。';
+  return draft.intent === 'request' ? null : '需要接收方批准时，请将意图设为请求。'
 }
 
 /* ------------------------------------------------------------------ *
  * Decisions — submissions, not outcomes
  * ------------------------------------------------------------------ */
 
-export type DecisionIntent = 'approve' | 'reject';
-export type SubmissionStatus = 'pending' | 'confirmed' | 'failed';
+export type DecisionIntent = 'approve' | 'reject'
+export type SubmissionStatus = 'pending' | 'confirmed' | 'failed'
 
 /**
  * One attempt to record a decision on the node.
@@ -602,44 +602,44 @@ export type SubmissionStatus = 'pending' | 'confirmed' | 'failed';
  *   - `failed`    the node refused or was unreachable; nothing was decided.
  */
 export interface DecisionRecord {
-  readonly envelopeId: string;
-  readonly intent: DecisionIntent;
-  readonly actionId: string;
-  readonly status: SubmissionStatus;
-  readonly at: number;
-  readonly error: string | null;
+  readonly envelopeId: string
+  readonly intent: DecisionIntent
+  readonly actionId: string
+  readonly status: SubmissionStatus
+  readonly at: number
+  readonly error: string | null
 }
 
-export type DecisionLedger = Readonly<Record<string, readonly DecisionRecord[]>>;
-const MAX_DECISION_ATTEMPTS = 6;
+export type DecisionLedger = Readonly<Record<string, readonly DecisionRecord[]>>
+const MAX_DECISION_ATTEMPTS = 6
 
 export function restoreDecisions(value: unknown): DecisionLedger {
-  const source = asRecord(value);
-  if (source === null) return {};
-  const records: [string, DecisionRecord[]][] = [];
+  const source = asRecord(value)
+  if (source === null) return {}
+  const records: [string, DecisionRecord[]][] = []
   for (const [envelopeId, history] of Object.entries(source)) {
-    if (!Array.isArray(history)) continue;
+    if (!Array.isArray(history)) continue
     const attempts = history.slice(-MAX_DECISION_ATTEMPTS).flatMap((entry: unknown): DecisionRecord[] => {
-      const attempt = asRecord(entry);
-      const intent = asEnum(attempt?.intent, ['approve', 'reject'] as const);
-      const actionId = exactIdentifier(attempt?.actionId);
-      const status = asEnum(attempt?.status, ['pending', 'confirmed', 'failed'] as const);
-      const at = asTimestamp(attempt?.at);
-      if (!intent || !actionId || !status || at === null || attempt?.envelopeId !== envelopeId) return [];
+      const attempt = asRecord(entry)
+      const intent = asEnum(attempt?.intent, ['approve', 'reject'] as const)
+      const actionId = exactIdentifier(attempt?.actionId)
+      const status = asEnum(attempt?.status, ['pending', 'confirmed', 'failed'] as const)
+      const at = asTimestamp(attempt?.at)
+      if (!intent || !actionId || !status || at === null || attempt?.envelopeId !== envelopeId) return []
       return [{
         envelopeId, intent, actionId, at,
         status: status === 'pending' ? 'failed' : status,
         error: status === 'pending' ? '上次提交结果未知，可重试同一动作。' : asLongText(attempt.error, 600),
-      }];
-    });
-    if (attempts.length > 0) records.push([envelopeId, attempts]);
+      }]
+    })
+    if (attempts.length > 0) records.push([envelopeId, attempts])
   }
-  return Object.fromEntries(records);
+  return Object.fromEntries(records)
 }
 
 /** The action state a successful decision asks the node for. */
 export function intentToActionState(intent: DecisionIntent): ActionState {
-  return intent === 'approve' ? 'approved' : 'rejected';
+  return intent === 'approve' ? 'approved' : 'rejected'
 }
 
 export function recordDecision(
@@ -656,9 +656,9 @@ export function recordDecision(
     status: 'pending',
     at: now,
     error: null,
-  };
-  const existing = (ledger[envelopeId] ?? []).slice(1 - MAX_DECISION_ATTEMPTS);
-  return { ledger: { ...ledger, [envelopeId]: [...existing, record] }, record };
+  }
+  const existing = (ledger[envelopeId] ?? []).slice(1 - MAX_DECISION_ATTEMPTS)
+  return { ledger: { ...ledger, [envelopeId]: [...existing, record] }, record }
 }
 
 /** Resolve the newest submission attempt for an envelope in place. */
@@ -668,20 +668,20 @@ export function settleDecision(
   status: SubmissionStatus,
   error: string | null,
 ): DecisionLedger {
-  const records = ledger[envelopeId];
-  if (records === undefined) return ledger;
-  const last = records.at(-1);
-  if (last === undefined) return ledger;
-  const settled: DecisionRecord = { ...last, status, error };
-  return { ...ledger, [envelopeId]: [...records.slice(0, -1), settled] };
+  const records = ledger[envelopeId]
+  if (records === undefined) return ledger
+  const last = records.at(-1)
+  if (last === undefined) return ledger
+  const settled: DecisionRecord = { ...last, status, error }
+  return { ...ledger, [envelopeId]: [...records.slice(0, -1), settled] }
 }
 
 export function currentDecision(ledger: DecisionLedger, envelopeId: string): DecisionRecord | null {
-  return ledger[envelopeId]?.at(-1) ?? null;
+  return ledger[envelopeId]?.at(-1) ?? null
 }
 
 export function isPending(ledger: DecisionLedger, envelopeId: string): boolean {
-  return currentDecision(ledger, envelopeId)?.status === 'pending';
+  return currentDecision(ledger, envelopeId)?.status === 'pending'
 }
 
 /* ------------------------------------------------------------------ *
@@ -689,7 +689,7 @@ export function isPending(ledger: DecisionLedger, envelopeId: string): boolean {
  * ------------------------------------------------------------------ */
 
 export function isExpired(envelope: Envelope, now: number): boolean {
-  return envelope.policy.expiresAt !== null && envelope.policy.expiresAt <= now;
+  return envelope.policy.expiresAt !== null && envelope.policy.expiresAt <= now
 }
 
 /**
@@ -700,26 +700,26 @@ export function isExpired(envelope: Envelope, now: number): boolean {
  * (`APPROVAL_EXPIRED`), so showing it cannot disagree with the server.
  */
 export function deriveActionState(envelope: Envelope, now: number): ActionState {
-  const action = envelope.facts.action;
-  if ((action === 'requested' || action === 'awaiting_approval') && isExpired(envelope, now)) return 'expired';
-  return action;
+  const action = envelope.facts.action
+  if ((action === 'requested' || action === 'awaiting_approval') && isExpired(envelope, now)) return 'expired'
+  return action
 }
 
 export function needsDecision(envelope: Envelope, ledger: DecisionLedger, now: number): boolean {
-  const action = deriveActionState(envelope, now);
-  if (action !== 'requested' && action !== 'awaiting_approval') return false;
-  if (isPending(ledger, envelope.id)) return false;
-  const decision = currentDecision(ledger, envelope.id);
-  if (decision?.status === 'confirmed') return false;
-  return envelope.facts.decisionActionId !== null && (envelope.policy.requiresApproval || action === 'awaiting_approval');
+  const action = deriveActionState(envelope, now)
+  if (action !== 'requested' && action !== 'awaiting_approval') return false
+  if (isPending(ledger, envelope.id)) return false
+  const decision = currentDecision(ledger, envelope.id)
+  if (decision?.status === 'confirmed') return false
+  return envelope.facts.decisionActionId !== null && (envelope.policy.requiresApproval || action === 'awaiting_approval')
 }
 
 export interface Progress {
-  readonly total: number;
-  readonly decided: number;
-  readonly open: number;
-  readonly deferred: number;
-  readonly percent: number;
+  readonly total: number
+  readonly decided: number
+  readonly open: number
+  readonly deferred: number
+  readonly percent: number
 }
 
 export function summarize(
@@ -728,26 +728,26 @@ export function summarize(
   dismissed: ReadonlySet<string>,
   now: number,
 ): Progress {
-  let decided = 0;
-  let open = 0;
-  let deferred = 0;
+  let decided = 0
+  let open = 0
+  let deferred = 0
   for (const envelope of envelopes) {
     if (dismissed.has(envelope.id)) {
-      deferred += 1;
-      continue;
+      deferred += 1
+      continue
     }
-    const decision = currentDecision(ledger, envelope.id);
-    if (decision?.status === 'confirmed') decided += 1;
-    else if (needsDecision(envelope, ledger, now)) open += 1;
+    const decision = currentDecision(ledger, envelope.id)
+    if (decision?.status === 'confirmed') decided += 1
+    else if (needsDecision(envelope, ledger, now)) open += 1
   }
-  const actionable = decided + open + deferred;
+  const actionable = decided + open + deferred
   return {
     total: envelopes.length,
     decided,
     open,
     deferred,
     percent: actionable === 0 ? 100 : Math.round((decided / actionable) * 100),
-  };
+  }
 }
 
 /** The single next action (Fogg): the first envelope still awaiting a decision. */
@@ -757,16 +757,16 @@ export function nextUndecided(
   dismissed: ReadonlySet<string>,
   now: number,
 ): Envelope | null {
-  return envelopes.find((envelope) => !dismissed.has(envelope.id) && needsDecision(envelope, ledger, now)) ?? null;
+  return envelopes.find(envelope => !dismissed.has(envelope.id) && needsDecision(envelope, ledger, now)) ?? null
 }
 
-export type Tone = 'neutral' | 'progress' | 'attention' | 'good' | 'bad' | 'muted';
+export type Tone = 'neutral' | 'progress' | 'attention' | 'good' | 'bad' | 'muted'
 
 export interface AuthorshipView {
-  readonly kind: ActorKind;
-  readonly mark: string;
-  readonly tone: Tone;
-  readonly notHuman: boolean;
+  readonly kind: ActorKind
+  readonly mark: string
+  readonly tone: Tone
+  readonly notHuman: boolean
 }
 
 const AUTHORSHIP: Readonly<Record<ActorKind, AuthorshipView>> = {
@@ -774,10 +774,10 @@ const AUTHORSHIP: Readonly<Record<ActorKind, AuthorshipView>> = {
   'agent-delegated': { kind: 'agent-delegated', mark: '托', tone: 'progress', notHuman: true },
   'agent-autonomous': { kind: 'agent-autonomous', mark: '自', tone: 'attention', notHuman: true },
   system: { kind: 'system', mark: '系', tone: 'muted', notHuman: true },
-};
+}
 
 export function authorshipView(kind: ActorKind): AuthorshipView {
-  return AUTHORSHIP[kind];
+  return AUTHORSHIP[kind]
 }
 
 /** Stable keys for the fact rows; copy lives in render.ts so it can be bilingual. */
@@ -789,40 +789,40 @@ export const FACT_DIMENSIONS = [
   'acknowledgement',
   'action',
   'delegation',
-] as const;
-export type FactDimension = (typeof FACT_DIMENSIONS)[number];
+] as const
+export type FactDimension = (typeof FACT_DIMENSIONS)[number]
 
 export interface FactView {
-  readonly dimension: FactDimension;
+  readonly dimension: FactDimension
   /** Vocabulary token from the spec, rendered as-is so it cannot drift. */
-  readonly value: string;
-  readonly tone: Tone;
+  readonly value: string
+  readonly tone: Tone
 }
 
 function toneForOutbound(state: OutboundState): Tone {
-  if (state === 'confirmed') return 'good';
-  if (state === 'rejected' || state === 'abandoned') return 'bad';
-  if (state === 'retry_wait') return 'attention';
-  return 'progress';
+  if (state === 'confirmed') return 'good'
+  if (state === 'rejected' || state === 'abandoned') return 'bad'
+  if (state === 'retry_wait') return 'attention'
+  return 'progress'
 }
 
 function toneForAction(state: ActionState): Tone {
-  if (state === 'succeeded') return 'good';
-  if (state === 'failed' || state === 'rejected' || state === 'expired') return 'bad';
-  if (state === 'uncertain') return 'attention';
-  if (state === 'approved' || state === 'executing') return 'progress';
-  return 'neutral';
+  if (state === 'succeeded') return 'good'
+  if (state === 'failed' || state === 'rejected' || state === 'expired') return 'bad'
+  if (state === 'uncertain') return 'attention'
+  if (state === 'approved' || state === 'executing') return 'progress'
+  return 'neutral'
 }
 
 /** Per-device facts are retained; the aggregate never claims every device. */
 export function presentationSummary(devices: readonly DeviceFacts[]): { read: number; presented: number; total: number } {
-  let read = 0;
-  let presented = 0;
+  let read = 0
+  let presented = 0
   for (const device of devices) {
-    if (device.presentation === 'read') read += 1;
-    else if (device.presentation === 'presented') presented += 1;
+    if (device.presentation === 'read') read += 1
+    else if (device.presentation === 'presented') presented += 1
   }
-  return { read, presented, total: devices.length };
+  return { read, presented, total: devices.length }
 }
 
 /**
@@ -830,8 +830,8 @@ export function presentationSummary(devices: readonly DeviceFacts[]): { read: nu
  * that keeps it independent. Nothing here is merged into a single status.
  */
 export function factViews(envelope: Envelope, now: number): FactView[] {
-  const facts = envelope.facts;
-  const action = deriveActionState(envelope, now);
+  const facts = envelope.facts
+  const action = deriveActionState(envelope, now)
   const views: FactView[] = [
     { dimension: 'transport', value: facts.outbound, tone: toneForOutbound(facts.outbound) },
     {
@@ -851,15 +851,15 @@ export function factViews(envelope: Envelope, now: number): FactView[] {
       tone: facts.acknowledgement === 'acknowledged' ? 'good' : 'muted',
     },
     { dimension: 'action', value: action, tone: toneForAction(action) },
-  ];
+  ]
   if (facts.delegation !== null) {
     views.push({
       dimension: 'delegation',
       value: facts.delegation,
       tone: facts.delegation === 'active' ? 'good' : facts.delegation === 'granted' ? 'progress' : 'bad',
-    });
+    })
   }
-  return views;
+  return views
 }
 
 /**
@@ -868,33 +868,33 @@ export function factViews(envelope: Envelope, now: number): FactView[] {
  * and spec 0002 forbids conflating them.
  */
 export function presentationToken(devices: readonly DeviceFacts[]): string {
-  const { read, presented, total } = presentationSummary(devices);
-  if (total === 0) return 'no-device-reported';
-  if (read === total) return `read:all-${total}`;
-  if (read > 0) return `read:${read}-of-${total}`;
-  if (presented > 0) return `presented:${presented}-of-${total}`;
-  return `unseen:0-of-${total}`;
+  const { read, presented, total } = presentationSummary(devices)
+  if (total === 0) return 'no-device-reported'
+  if (read === total) return `read:all-${total}`
+  if (read > 0) return `read:${read}-of-${total}`
+  if (presented > 0) return `presented:${presented}-of-${total}`
+  return `unseen:0-of-${total}`
 }
 
 export function riskTone(risk: Policy['risk']): Tone {
-  if (risk === 'high') return 'bad';
-  if (risk === 'medium' || risk === 'unknown') return 'attention';
-  return 'neutral';
+  if (risk === 'high') return 'bad'
+  if (risk === 'medium' || risk === 'unknown') return 'attention'
+  return 'neutral'
 }
 
 export function formatClock(timestamp: number, now: number): string {
-  if (timestamp <= 0) return '—';
-  const delta = now - timestamp;
-  const minute = 60_000;
-  if (Math.abs(delta) < minute) return '刚刚';
-  if (delta >= 0 && delta < 60 * minute) return `${Math.floor(delta / minute)} 分钟前`;
-  if (delta >= 0 && delta < 24 * 60 * minute) return `${Math.floor(delta / (60 * minute))} 小时前`;
+  if (timestamp <= 0) return '—'
+  const delta = now - timestamp
+  const minute = 60_000
+  if (Math.abs(delta) < minute) return '刚刚'
+  if (delta >= 0 && delta < 60 * minute) return `${Math.floor(delta / minute)} 分钟前`
+  if (delta >= 0 && delta < 24 * 60 * minute) return `${Math.floor(delta / (60 * minute))} 小时前`
   if (delta < 0) {
-    const ahead = Math.abs(delta);
-    if (ahead < 60 * minute) return `${Math.floor(ahead / minute)} 分钟后`;
-    return `${Math.floor(ahead / (60 * minute))} 小时后`;
+    const ahead = Math.abs(delta)
+    if (ahead < 60 * minute) return `${Math.floor(ahead / minute)} 分钟后`
+    return `${Math.floor(ahead / (60 * minute))} 小时后`
   }
-  return `${Math.floor(delta / (24 * 60 * minute))} 天前`;
+  return `${Math.floor(delta / (24 * 60 * minute))} 天前`
 }
 
 /* ------------------------------------------------------------------ *
@@ -903,5 +903,5 @@ export function formatClock(timestamp: number, now: number): string {
 
 /** A per-browser device id, used so presentation facts stay per device. */
 export function deviceIdFor(seed: string): string {
-  return `device:web:${seed.slice(0, 8)}`;
+  return `device:web:${seed.slice(0, 8)}`
 }

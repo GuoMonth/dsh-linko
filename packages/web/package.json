@@ -6,13 +6,19 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/GuoMonth/dsh-linko.git",
+    "url": "git+https://github.com/GuoMonth/dsh-linko.git",
     "directory": "packages/web"
   },
   "engines": {
     "node": "^24.22.3 || >=26.13.1"
   },
-  "files": ["dist", "scripts/serve.mjs", "scripts/inbox-server.mjs", "scripts/inbox-server.d.mts", "README.zh.md"],
+  "files": [
+    "dist",
+    "scripts/serve.mjs",
+    "scripts/inbox-server.mjs",
+    "scripts/inbox-server.d.mts",
+    "README.zh.md"
+  ],
   "exports": {
     "./inbox-server": {
       "types": "./scripts/inbox-server.d.mts",

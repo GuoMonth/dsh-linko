@@ -21,8 +21,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 12.11.2
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
@@ -48,8 +46,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 12.11.2
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
@@ -72,8 +68,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 12.11.2
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'

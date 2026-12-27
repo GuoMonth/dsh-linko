@@ -1,12 +1,15 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "extends": [
+    "./.oxlintrc.format.json"
+  ],
   "plugins": ["typescript"],
   "categories": { "correctness": "off" },
   "options": {
     "reportUnusedDisableDirectives": "error",
     "typeAware": true
   },
-  "ignorePatterns": ["**/dist/**", "**/coverage/**", "**/*.js", "**/*.mjs"],
+  "ignorePatterns": ["**/dist/**", "**/coverage/**", "build/**", "native/**", "**/*.js", "**/*.mjs"],
   "rules": {
     "no-array-constructor": "error",
     "no-unused-expressions": "error",

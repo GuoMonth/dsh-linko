@@ -10,24 +10,24 @@
  * current, and `scripts/smoke.mjs` can pass a fixed clock for determinism.
  */
 
-import { parseEnvelope, type Envelope } from './model.js';
+import { parseEnvelope, type Envelope } from './model.js'
 
-const MINUTE = 60_000;
+const MINUTE = 60_000
 
 function envelope(now: number, offsetMinutes: number, value: unknown): Envelope {
   const parsed = parseEnvelope({
     ...(value as Record<string, unknown>),
     receivedAt: now - offsetMinutes * MINUTE,
-  });
+  })
   if (parsed === null) {
-    throw new Error('Fixture envelope failed the shared validator.');
+    throw new Error('Fixture envelope failed the shared validator.')
   }
-  return parsed;
+  return parsed
 }
 
 export function fixtureEnvelopes(now: number): Envelope[] {
-  const expiresSoon = new Date(now + 42 * MINUTE).toISOString();
-  const expired = new Date(now - 18 * MINUTE).toISOString();
+  const expiresSoon = new Date(now + 42 * MINUTE).toISOString()
+  const expired = new Date(now - 18 * MINUTE).toISOString()
 
   return [
     // The primary case: a delegated Agent asking a person to approve something,
@@ -240,5 +240,5 @@ export function fixtureEnvelopes(now: number): Envelope[] {
         devices: [],
       },
     }),
-  ];
+  ]
 }
