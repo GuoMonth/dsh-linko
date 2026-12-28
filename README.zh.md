@@ -49,7 +49,7 @@ linko-node
 使用 DSH `0.4.0-rc.1` 以及上文列出的 Node.js 版本，将 Linko 安装到个人 DSH Web profile。
 
 ```sh
-dsh plugin --profile web add dsh-linko@0.1.0-alpha.2
+dsh plugin --profile web add dsh-linko@0.1.0-alpha.3
 dsh web
 ```
 

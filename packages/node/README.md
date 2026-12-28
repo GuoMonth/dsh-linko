@@ -6,7 +6,7 @@ This package runs one durable Linko node with a SQLite database. The local HTTP 
 
 ## DeepSeek Harness plugin
 
-Install `dsh-linko@0.1.0-alpha.2` into a personal DSH Web profile. DSH registers one Linko bundle and npm resolves the inbox, bridge, and group packages. The plugin starts a local node and inbox on separate loopback ports. Open the **Linko inbox** URL printed at startup or returned by `linko_inbox`. The URL changes when DSH restarts. The profile keeps its SQLite data under `linko/node.sqlite`.
+Install `dsh-linko@0.1.0-alpha.3` into a personal DSH Web profile. DSH registers one Linko bundle and npm resolves the inbox, bridge, and group packages. The plugin starts a local node and inbox on separate loopback ports. Open the **Linko inbox** URL printed at startup or returned by `linko_inbox`. The URL changes when DSH restarts. The profile keeps its SQLite data under `linko/node.sqlite`.
 
 | Tool | Result |
 | --- | --- |

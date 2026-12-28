@@ -1,6 +1,6 @@
 {
   "name": "dsh-linko-bridge",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "type": "module",
   "description": "A replaceable local TypeScript companion bridge for Linko and DSH-style hosts.",
   "license": "MIT",

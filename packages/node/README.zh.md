@@ -6,7 +6,7 @@
 
 ## DeepSeek Harness 插件
 
-将 `dsh-linko@0.1.0-alpha.2` 安装到个人 DSH Web profile。DSH 登记一个 Linko bundle，npm 解析收件箱、Bridge 和群成员包。插件在两个回环端口上启动本地节点和收件箱。打开启动时打印的 **Linko inbox** 地址，也可以通过 `linko_inbox` 获取该地址。DSH 重启后地址会变化。SQLite 数据保存在 profile 下的 `linko/node.sqlite`。
+将 `dsh-linko@0.1.0-alpha.3` 安装到个人 DSH Web profile。DSH 登记一个 Linko bundle，npm 解析收件箱、Bridge 和群成员包。插件在两个回环端口上启动本地节点和收件箱。打开启动时打印的 **Linko inbox** 地址，也可以通过 `linko_inbox` 获取该地址。DSH 重启后地址会变化。SQLite 数据保存在 profile 下的 `linko/node.sqlite`。
 
 | 工具 | 结果 |
 | --- | --- |
