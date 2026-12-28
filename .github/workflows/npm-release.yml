@@ -8,9 +8,16 @@ on:
         type: boolean
         default: false
       market:
-        description: Also promote the verified Linko plugin to the npm tag used by DSH Market
+        description: Also publish the verified Linko plugin under the npm latest tag used by DSH Market
         type: boolean
         default: false
+      auth:
+        description: Use bootstrap-token only for initial npm publication or manual dist-tag fallback
+        default: trusted
+        type: choice
+        options:
+          - trusted
+          - bootstrap-token
 
 permissions:
   contents: read
@@ -71,17 +78,46 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
-          registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@v4
         with:
           name: npm-packages
           path: build/npm
-      - run: node scripts/npm-release.mjs publish
+      - name: Publish packages using Trusted Publishing
+        if: inputs.auth == 'trusted'
+        env:
+          LINKO_MARKET: ${{ inputs.market }}
+        run: node scripts/npm-release.mjs publish
+      - name: Publish packages using bootstrap token
+        if: inputs.auth == 'bootstrap-token'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo 'Add the temporary NPM_BOOTSTRAP_TOKEN secret to the npm environment first.' >&2
+            exit 1
+          fi
+          umask 077
+          LINKO_NPMRC=$(mktemp "$RUNNER_TEMP/linko-npmrc.XXXXXX")
+          trap 'rm -f "$LINKO_NPMRC"' EXIT
+          printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$LINKO_NPMRC"
+          NPM_CONFIG_USERCONFIG="$LINKO_NPMRC" node scripts/npm-release.mjs publish
       - run: node scripts/npm-release.mjs smoke-registry
       - run: node scripts/dsh-smoke.mjs 0.4.0-rc.1 --registry
-      - if: inputs.market
-        run: node scripts/npm-release.mjs promote-market
+      - name: Promote Market dist-tag using bootstrap token
+        if: inputs.market && inputs.auth == 'bootstrap-token'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo 'Add the temporary NPM_BOOTSTRAP_TOKEN secret to the npm environment first.' >&2
+            exit 1
+          fi
+          umask 077
+          LINKO_NPMRC=$(mktemp "$RUNNER_TEMP/linko-npmrc.XXXXXX")
+          trap 'rm -f "$LINKO_NPMRC"' EXIT
+          printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$LINKO_NPMRC"
+          NPM_CONFIG_USERCONFIG="$LINKO_NPMRC" node scripts/npm-release.mjs promote-market

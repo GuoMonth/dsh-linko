@@ -6,6 +6,7 @@ import { accessSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -68,7 +69,24 @@ async function read(url, headers) {
   return response
 }
 
+async function waitForRegistry() {
+  const deadline = Date.now() + 60_000
+  for (const { name, version } of packages) {
+    const url = new URL(encodeURIComponent(name) + '/' + version, registry)
+    for (;;) {
+      const response = await fetch(url, {
+        headers: { 'cache-control': 'no-cache' },
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (response.status === 200) break
+      assert.ok(Date.now() < deadline, `Timed out waiting for ${name}@${version} on npm (HTTP ${response.status})`)
+      await delay(2000)
+    }
+  }
+}
+
 async function smoke(fromRegistry) {
+  if (fromRegistry) await waitForRegistry()
   const directory = mkdtempSync(join(tmpdir(), 'linko-npm-install-'))
   const children = []
   try {
@@ -130,21 +148,41 @@ async function smoke(fromRegistry) {
 
 async function publish() {
   assert.match(packages[0].version, /^\d+\.\d+\.\d+-alpha\.\d+$/)
+  const market = process.env.LINKO_MARKET === 'true'
   for (const { archive } of packages) accessSync(archive)
-  for (const { name, version, archive } of packages) {
+  for (const { kind, name, version, archive } of packages) {
     const spec = name + '@' + version
+    const tag = market && kind === 'node' ? 'latest' : 'alpha'
     const url = new URL(encodeURIComponent(name) + '/' + version, registry)
-    const existing = await fetch(url, { signal: AbortSignal.timeout(10_000) })
+    const existing = await fetch(url, {
+      headers: { 'cache-control': 'no-cache' },
+      signal: AbortSignal.timeout(10_000),
+    })
     if (existing.status === 200) {
       const metadata = await existing.json()
       const integrity = 'sha512-' + createHash('sha512').update(readFileSync(archive)).digest('base64')
       assert.equal(metadata.dist?.integrity, integrity, spec + ' already exists with different bytes')
       console.log(spec + ' already published with the same integrity')
+      if (tag === 'latest') {
+        const distTagsUrl = new URL('-/package/' + encodeURIComponent(name) + '/dist-tags', registry)
+        const distTagsResponse = await fetch(distTagsUrl, {
+          headers: { 'cache-control': 'no-cache' },
+          signal: AbortSignal.timeout(10_000),
+        })
+        assert.equal(distTagsResponse.status, 200, 'Checking npm dist-tags for ' + name)
+        const distTags = await distTagsResponse.json()
+        assert.equal(
+          distTags.latest,
+          version,
+          `${spec} is already published without the latest tag; promote it with npm dist-tag add ${spec} latest or auth=bootstrap-token`,
+        )
+      }
       continue
     }
     assert.equal(existing.status, 404, 'Checking npm for ' + spec)
-    execFileSync('npm', ['publish', archive, '--registry', registry, '--access', 'public', '--tag', 'alpha', '--ignore-scripts'],
-      { cwd: root, stdio: 'inherit', timeout: 120_000 })
+    const args = ['publish', archive, '--registry', registry, '--access', 'public', '--tag', tag, '--ignore-scripts']
+    if (process.env.GITHUB_ACTIONS === 'true') args.push('--provenance')
+    execFileSync('npm', args, { cwd: root, stdio: 'inherit', timeout: 120_000 })
   }
 }
 
