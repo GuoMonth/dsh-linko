@@ -9,6 +9,7 @@
     "node": "^24.22.3 || >=26.13.1"
   },
   "scripts": {
+    "prepare": "node scripts/install-lefthook.mjs",
     "docs:check": "node scripts/docs-check.mjs",
     "fmt": "oxlint --config .oxlintrc.format.json --fix",
     "fmt:check": "oxlint --config .oxlintrc.format.json --deny-warnings",
@@ -58,6 +59,7 @@
     "@stylistic/eslint-plugin": "5.10.0",
     "@types/node": "24.8.0",
     "@types/ws": "8.18.2",
+    "lefthook": "2.1.12",
     "oxlint": "1.81.0",
     "oxlint-tsgolint": "7.0.2001",
     "publint": "0.3.24",

@@ -9,6 +9,7 @@ minimumReleaseAge: 1440
 
 # Deny dependency lifecycle/build scripts by default; only allow packages whose scripts are required.
 # esbuild is pulled in transitively by vitest/vite and ships optional prebuilt platform binaries,
-# so its fallback postinstall script is not needed.
+# so its fallback postinstall script is not needed. lefthook needs its postinstall to expose the binary.
 allowBuilds:
   esbuild: false
+  lefthook: true

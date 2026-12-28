@@ -25,7 +25,7 @@
     webPort: 4173
 ```
 
-在独立节点设置 `LINKO_ALLOWED_ORIGINS=http://127.0.0.1:4173`，然后重启 profile 以应用连接配置。插件启动收件箱，从独立节点读取数据。默认托管节点没有 Peer，也不启动发现。
+在独立节点设置 `LINKO_ALLOWED_ORIGINS=http://127.0.0.1:4173`，然后重启 profile 以应用连接配置。插件启动收件箱，从独立节点读取数据。如果无头 DSH profile 不需要浏览器收件箱监听端口，可配置 `inboxWeb: false`。默认托管节点没有 Peer，也不启动发现。
 
 执行 `dsh plugin --profile web remove dsh-linko` 移除插件。DSH 在插件卸载时释放托管的监听端口，并保留 profile 下的收件箱数据库。
 
