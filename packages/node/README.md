@@ -25,7 +25,7 @@ For paired delivery, run a standalone node with explicit peer configuration and 
     webPort: 4173
 ```
 
-Set `LINKO_ALLOWED_ORIGINS=http://127.0.0.1:4173` on that node. Restart the profile to apply the connection settings. The profile starts the inbox and uses the standalone node for data. The default managed node has no peers or discovery.
+Set `LINKO_ALLOWED_ORIGINS=http://127.0.0.1:4173` on that node. Restart the profile to apply the connection settings. The profile starts the inbox and uses the standalone node for data. For headless DSH profiles that do not need a browser inbox listener, set `inboxWeb: false`. The default managed node has no peers or discovery.
 
 Remove the plugin with `dsh plugin --profile web remove dsh-linko`. DSH releases the managed listeners when the plugin unloads and retains the profile's inbox database.
 

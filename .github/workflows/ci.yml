@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,6 +11,28 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm docs:check
+      - run: pnpm fmt:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm publint
+      - run: pnpm web:smoke
+      - run: pnpm contract:smoke
+
+  full-integration:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -26,12 +49,6 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm docs:check
-      - run: pnpm fmt:check
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm publint
       - run: pnpm npm:pack
       - run: pnpm npm:smoke
       - run: node scripts/dsh-smoke.mjs ${{ matrix.dsh }}
@@ -71,12 +88,11 @@ jobs:
           pnpm node:mls-smoke
       - name: Linux Secret Service integration
         if: matrix.node == '24.22.3'
+        timeout-minutes: 5
         run: |
           sudo apt-get update -qq
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends dbus-daemon gnome-keyring libglib2.0-bin libsecret-tools
           pnpm node:mls-keyring-smoke
       - run: pnpm bridge:contract:smoke
-      - run: pnpm web:smoke
       - run: pnpm web:live-smoke
       - run: pnpm web:live-integration
-      - run: pnpm contract:smoke

@@ -1,0 +1,27 @@
+# Git hooks (lefthook). Keep local checkpoints fast; CI owns the PR gate.
+# Install: `node scripts/install-lefthook.mjs` (runs automatically via prepare).
+
+pre-commit:
+  jobs:
+    - name: whitespace (staged)
+      run: git diff --cached --check
+
+    - name: format (staged)
+      glob: '*.{ts,tsx,mts,cts,js,mjs,cjs}'
+      exclude:
+        - 'native/**'
+        - '**/dist/**'
+      run: pnpm exec oxlint --config .oxlintrc.format.json --fix --no-error-on-unmatched-pattern {staged_files}
+      stage_fixed: true
+
+    - name: lint (staged)
+      glob: '*.{ts,tsx,mts,cts}'
+      exclude:
+        - 'native/**'
+        - '**/dist/**'
+      run: pnpm exec oxlint --no-error-on-unmatched-pattern {staged_files}
+
+pre-push:
+  jobs:
+    - name: verify
+      run: pnpm run docs:check && pnpm run fmt:check && pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run publint
