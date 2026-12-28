@@ -29,7 +29,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsdown -c ../../tsdown.config.ts --filter dsh-linko-bridge",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   }
 }
