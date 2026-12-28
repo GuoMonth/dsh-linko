@@ -30,9 +30,9 @@ Linko 处于早期的规格驱动阶段。设计评审本身就是贡献，不�
 
 alpha 发布四个无 scope 的包，分别是 `dsh-linko`、`dsh-linko-group`、`dsh-linko-bridge` 和 `dsh-linko-web`。维护者可从 Group 开始，用 `npm publish <archive> --tag alpha` 和双重验证交互式发布已验证的归档。若从 CI 首发，在 GitHub 的 **npm** 环境中创建 **NPM_BOOTSTRAP_TOKEN**，填入有权发布新无 scope 包的短期 npm 细粒度令牌。为这次非交互首发开启 bypass 2FA，并将环境部署分支限制为 `main`。 [无 scope 包发布](https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages/) · [GitHub 环境设置](https://github.com/GuoMonth/dsh-linko/settings/environments)
 
-四个包建好后，为每个包配置 Trusted Publisher，GitHub 所有者填 `GuoMonth`，仓库填 `dsh-linko`，工作流填 `npm-release.yml`，环境填 `npm`，并允许 `npm publish`。删除首发密钥，后续发布通过 OIDC 认证。 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
+四个包建好后，为每个包配置 Trusted Publisher，GitHub 所有者填 `GuoMonth`，仓库填 `dsh-linko`，工作流填 `npm-release.yml`，环境填 `npm`，并允许 `npm publish`。工作流默认使用 `auth=trusted`（纯 OIDC Trusted Publishing 与 `--provenance`，不设置 `NODE_AUTH_TOKEN` 或 `.npmrc` 令牌）。仅在首次创建无 scope 包或需要手动 `dist-tag` 回退时选择 `auth=bootstrap-token` 并使用 `NPM_BOOTSTRAP_TOKEN`。 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
 
-打包后运行 `node scripts/dsh-smoke.mjs 0.4.0-rc.1`，用隔离的 DSH Web profile 验证 bundle。发布顺序为 Group、Bridge、Web、Node bundle。选中 **Market** 后，工作流在通过 npm 安装验收后将 `dsh-linko` 的 npm `latest` 标签移到已验证版本。此操作需要在 `NPM_BOOTSTRAP_TOKEN` 中配置有权写入 `dsh-linko` 的短期 npm 令牌。维护者也可执行 `npm dist-tag add dsh-linko@<version> latest` 提升已验证版本。市场条目指向 `packages/node`。 [市场目录投稿指南](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
+打包后运行 `node scripts/dsh-smoke.mjs 0.4.0-rc.1`，用隔离的 DSH Web profile 验证 bundle。发布顺序为 Group、Bridge、Web（`alpha` 标签），再发布 Node bundle。在 `auth=trusted` 模式下选中 **Market** 时，工作流会直接通过 OIDC `npm publish --tag latest --provenance` 将 `dsh-linko` 发布到 `latest` 标签，无需额外写入令牌。在 `auth=bootstrap-token` 模式下，**Market** 会在 npm 安装验收后执行 `npm dist-tag add dsh-linko@<version> latest`。市场条目指向 `packages/node`。 [市场目录投稿指南](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)
 
 ## Rust 工具链
 
