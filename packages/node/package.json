@@ -31,6 +31,7 @@
     "access": "public"
   },
   "scripts": {
+    "build": "tsdown -c ../../tsdown.config.ts --filter dsh-linko",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

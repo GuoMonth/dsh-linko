@@ -25,7 +25,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsdown -c ../../tsdown.config.ts --filter dsh-linko-group",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   }
 }

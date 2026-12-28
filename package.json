@@ -18,7 +18,7 @@
     "publint": "pnpm node:build && pnpm web:build && publint packages/group --strict && publint packages/bridge --strict && publint packages/web --strict && publint packages/node --strict",
     "npm:pack": "node scripts/npm-release.mjs pack",
     "npm:smoke": "node scripts/npm-release.mjs smoke",
-    "node:build": "pnpm group:build && pnpm bridge:build && tsc -p packages/node/tsconfig.json",
+    "node:build": "pnpm group:build && pnpm bridge:build && tsdown --filter dsh-linko",
     "node:start": "pnpm node:build && node packages/node/dist/cli.js",
     "node:smoke": "pnpm node:build && node packages/node/smoke.mjs",
     "node:live-smoke": "pnpm node:build && node packages/node/live-smoke.mjs",
@@ -38,7 +38,7 @@
     "node:mls:export-state": "pnpm node:mls:build && pnpm node:build && node packages/node/mls-state-export.mjs",
     "node:mls-keyring-smoke": "pnpm node:mls:build && pnpm node:build && pnpm web:build && node packages/node/mls-keyring-smoke.mjs",
     "node:mls-smoke": "pnpm node:mls:build && pnpm node:build && pnpm web:build && node packages/node/mls-smoke.mjs && node packages/node/mls-smoke.mjs --manual && node packages/node/mls-smoke.mjs --auto-rejoin && node packages/node/mls-smoke.mjs --auto-bootstrap",
-    "bridge:build": "tsc -p packages/bridge/tsconfig.json",
+    "bridge:build": "tsdown --filter dsh-linko-bridge",
     "bridge:contract:smoke": "pnpm node:build && node packages/bridge/contract-smoke.mjs",
     "contract:smoke": "pnpm web:build && pnpm node:build && node packages/node/contract-smoke.mjs",
     "smoke": "pnpm node:smoke",
@@ -49,7 +49,7 @@
     "web:live-smoke": "pnpm --filter dsh-linko-web live:smoke",
     "web:live-integration": "pnpm node:build && pnpm web:build && pnpm --filter dsh-linko-web live:integration",
     "ledger:smoke": "vitest run packages/node/tests/ledger.spec.ts",
-    "group:build": "tsc -p packages/group/tsconfig.json",
+    "group:build": "tsdown --filter dsh-linko-group",
     "group:typecheck": "tsc -p packages/group/tsconfig.json --noEmit",
     "group:smoke": "vitest run packages/group/tests/membership.spec.ts",
     "group:mls-prototype": "cargo test --locked --manifest-path native/mls/Cargo.toml --test epochs"
@@ -61,7 +61,8 @@
     "oxlint": "1.81.0",
     "oxlint-tsgolint": "7.0.2001",
     "publint": "0.3.24",
-    "typescript": "6.0.3",
+    "tsdown": "0.23.13",
+    "typescript": "7.1.2",
     "vitest": "4.1.11"
   }
 }

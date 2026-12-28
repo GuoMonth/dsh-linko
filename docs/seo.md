@@ -21,7 +21,7 @@ Open-source, local-first envelope messaging for DeepSeek Harness: a TypeScript n
 - Paired WSS live delivery and authenticated HTTPS retries
 - SQLite/outbox recovery
 - experimental group profile planned for up to 500 members
-- TypeScript 6 and pnpm 11
+- TypeScript 7, tsdown, and pnpm 11
 - human-in-the-loop Agent approval
 
 Do not use “P2P end-to-end messaging”, “blockchain reputation”, or “zero-configuration LAN” as current product claims. They describe work that is either conditional, out of scope, or not yet evidenced.

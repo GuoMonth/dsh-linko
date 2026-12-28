@@ -14,9 +14,9 @@ Linko is early and specification-driven. Design review is a contribution, not a 
 
 ## TypeScript and verification
 
-The development baseline follows [DeepSeek Harness v0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1). It uses type-aware Oxlint, Vitest with forked Node workers, and a strict shared TypeScript configuration. Package configs check Node ESM and browser DOM types against their respective runtimes.
+The development baseline follows [DeepSeek Harness v0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1). It uses type-aware Oxlint, Vitest with forked Node workers, single-root `tsdown` packaging for Node ESM packages, and a strict shared TypeScript configuration. Package configs check Node ESM and browser DOM types against their respective runtimes.
 
-Use pnpm 11 and TypeScript 6. Linko requires Node.js 24.22.3 or later within the 24.x series, or Node.js 26.13.1 or later. pnpm checks this range during installation. CI runs the full suite on both minimum versions.
+Use `pnpm@11.28.5`, TypeScript `7.1.2`, and `tsdown`. Linko requires Node.js 24.22.3 or later within the 24.x series, or Node.js 26.13.1 or later. pnpm checks this range during installation. CI runs the full suite on both minimum versions.
 
 - Install with `pnpm install --frozen-lockfile`. Run `pnpm fmt:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, and `pnpm publint` before opening a pull request.
 - Place Vitest specs under `packages/<package>/tests/` as `*.spec.ts`. Test public behavior and keep process restarts, compiled entry points, and package integration covered by their smoke checks.
