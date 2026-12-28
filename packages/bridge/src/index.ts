@@ -1,5 +1,5 @@
-export { LinkoBridgeError, LinkoLocalClient } from "./client.js";
-export { DshCompanionBridge, createDshCompanionBridge, TOOL_DESCRIPTORS } from "./bridge.js";
+export { LinkoBridgeError, LinkoLocalClient } from './client.js'
+export { DshCompanionBridge, createDshCompanionBridge, TOOL_DESCRIPTORS } from './bridge.js'
 export type {
   ApproveInput,
   ApprovalResult,
@@ -18,4 +18,4 @@ export type {
   LinkoLocalClientOptions,
   ReplyInput,
   ScopedAskAction,
-} from "./types.js";
+} from './types.js'

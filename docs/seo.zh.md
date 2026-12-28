@@ -21,7 +21,7 @@ Linko 在增加文档网站前，先通过仓库元数据和清晰的公开术�
 - 配对 WSS 实时投递与认证 HTTPS 重试
 - SQLite/outbox recovery
 - planned experimental group profile for up to 500 members
-- TypeScript 7 and pnpm 12
+- TypeScript 6 and pnpm 11
 - human-in-the-loop Agent approval
 
 当前产品文案不要使用 “P2P end-to-end messaging”“blockchain reputation” 或 “zero-configuration LAN”。这些要么是条件性工作，要么超出范围，要么尚无证据。
